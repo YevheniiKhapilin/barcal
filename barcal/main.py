@@ -2,6 +2,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime
+from math import fsum
 from pathlib import Path
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
+from . import __version__
 from .barcodes import MAX_UPLOAD_BYTES, PhotoError, decode_barcode
 from .products import (
     OFF_BASE_URL,
@@ -48,9 +50,16 @@ class EntryInput(BaseModel):
     grams: Annotated[FiniteFloat, Field(ge=0.1, le=10000)]
 
 
-class DailyTotal(BaseModel):
+class DailyEntry(BaseModel):
+    name: str
+    grams: float
+    portion: Nutrition
+
+
+class DailyLog(BaseModel):
     day: date
     totals: Nutrition
+    entries: list[DailyEntry]
 
 
 def create_app(
@@ -76,7 +85,7 @@ def create_app(
             app.state.off_client = client
             yield
 
-    app = FastAPI(title="BarCal", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="BarCal", version=__version__, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/", include_in_schema=False)
@@ -105,29 +114,37 @@ def create_app(
         except SourceUnavailable as exc:
             raise HTTPException(503, "Open Food Facts сейчас недоступен. Попробуйте позже.") from exc
 
-    async def daily_total(db: aiosqlite.Connection, day: date) -> DailyTotal:
+    async def daily_log(db: aiosqlite.Connection, day: date) -> DailyLog:
         async with db.execute(
             """
-            SELECT COALESCE(SUM(kcal), 0), COALESCE(SUM(protein), 0),
-                   COALESCE(SUM(fat), 0), COALESCE(SUM(carbs), 0)
-            FROM entries WHERE day = ?
+            SELECT name, grams, kcal, protein, fat, carbs
+            FROM entries WHERE day = ? ORDER BY id DESC
             """,
             (day.isoformat(),),
         ) as cursor:
-            kcal, protein, fat, carbs = await cursor.fetchone()
-        return DailyTotal(
-            day=day,
-            totals=Nutrition(kcal=kcal, protein=protein, fat=fat, carbs=carbs),
-        )
+            rows = await cursor.fetchall()
+        entries = [
+            DailyEntry(
+                name=name,
+                grams=grams,
+                portion=Nutrition(kcal=kcal, protein=protein, fat=fat, carbs=carbs),
+            )
+            for name, grams, kcal, protein, fat, carbs in rows
+        ]
+        totals = Nutrition(**{
+            key: fsum(getattr(entry.portion, key) for entry in entries)
+            for key in Nutrition.model_fields
+        })
+        return DailyLog(day=day, totals=totals, entries=entries)
 
     @app.get("/api/today")
-    async def today() -> DailyTotal:
+    async def today() -> DailyLog:
         day = datetime.now(local_zone).date()
         async with aiosqlite.connect(database) as db:
-            return await daily_total(db, day)
+            return await daily_log(db, day)
 
     @app.post("/api/entries", status_code=201)
-    async def add_entry(entry: EntryInput) -> DailyTotal:
+    async def add_entry(entry: EntryInput) -> DailyLog:
         day = datetime.now(local_zone).date()
         product = entry.product
         portion = product.per_100g.for_portion(entry.grams)
@@ -142,9 +159,9 @@ def create_app(
                     portion.kcal, portion.protein, portion.fat, portion.carbs,
                 ),
             )
-            total = await daily_total(db, day)
+            log = await daily_log(db, day)
             await db.commit()
-        return total
+        return log
 
     return app
 

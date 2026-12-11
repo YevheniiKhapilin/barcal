@@ -2,6 +2,9 @@ const scanForm = document.querySelector("#scan");
 const entryForm = document.querySelector("#entry");
 const photo = document.querySelector("#photo");
 const grams = document.querySelector("#grams");
+const portionPreview = document.querySelector("#portion-preview");
+const dailyEntries = document.querySelector("#daily-entries");
+const entriesEmpty = document.querySelector("#entries-empty");
 const productPanel = document.querySelector("#product");
 const statusLine = document.querySelector("#status");
 const dailyStatus = document.querySelector("#daily-status");
@@ -23,11 +26,40 @@ function renderNutrition(parent, values) {
   }
 }
 
+function renderEntries(entries) {
+  const items = entries.map(({ name, grams, portion }) => {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = name;
+    const details = document.createElement("small");
+    details.textContent = [
+      number.format(grams) + " г",
+      number.format(portion.kcal) + " ккал",
+      "Б " + number.format(portion.protein) + " г",
+      "Ж " + number.format(portion.fat) + " г",
+      "У " + number.format(portion.carbs) + " г",
+    ].join(" · ");
+    item.append(title, details);
+    return item;
+  });
+  dailyEntries.replaceChildren(...items);
+  entriesEmpty.hidden = entries.length !== 0;
+}
+
+function renderPortion() {
+  portionPreview.hidden = !product || !grams.validity.valid;
+  if (portionPreview.hidden) return;
+  const factor = grams.valueAsNumber / 100;
+  const values = Object.entries(product.per_100g).map(([key, value]) => [key, value * factor]);
+  renderNutrition("#portion", Object.fromEntries(values));
+}
+
 function renderDay(result) {
   const day = document.querySelector("#day");
   day.dateTime = result.day;
   day.textContent = dayLabel.format(new Date(result.day));
   renderNutrition("#daily", result.totals);
+  renderEntries(result.entries);
   setStatus(dailyStatus, "");
 }
 
@@ -48,6 +80,7 @@ async function api(url, options) {
 function clearProduct() {
   product = undefined;
   productPanel.hidden = true;
+  portionPreview.hidden = true;
   entryForm.reset();
 }
 
@@ -56,6 +89,8 @@ function setBusy(busy) {
     control.disabled = busy;
   }
 }
+
+grams.addEventListener("input", renderPortion);
 
 photo.addEventListener("change", () => {
   clearProduct();

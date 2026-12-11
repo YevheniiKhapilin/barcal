@@ -38,6 +38,11 @@ button:disabled { opacity: .65; cursor: wait; }
 #product { border-top: 1px solid var(--border); margin-top: 1.25rem; padding-top: 1rem; }
 #product p { margin: .35rem 0 .75rem; }
 #entry { margin-top: 1rem; }
+#portion-preview h4 { margin: .25rem 0 .5rem; }
+#daily-entries { list-style: none; margin: 0; padding: 0; }
+#daily-entries li { display: grid; gap: .3rem; padding: .65rem 0; overflow-wrap: anywhere; }
+#daily-entries li + li { border-top: 1px solid var(--border); }
+#entries-empty { margin-bottom: 0; }
 #status, #daily-status { margin-bottom: 0; }
 .error { color: #992a24; }
 footer { padding: .25rem 0; font-size: .9rem; }

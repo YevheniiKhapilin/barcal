@@ -1,3 +1,5 @@
+import sqlite3
+from datetime import date, timedelta
 from io import BytesIO
 
 import httpx
@@ -6,6 +8,7 @@ import zxingcpp
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from barcal import __version__
 from barcal.barcodes import decode_barcode
 from barcal.main import create_app
 from barcal.products import NutritionPer100g
@@ -68,7 +71,7 @@ def test_scan_save_and_reopen(tmp_path, photo):
     def lookup(request: httpx.Request) -> httpx.Response:
         assert request.url.path == f"/api/v2/product/{BARCODE}.json"
         assert "nutriments" in request.url.params["fields"]
-        assert request.headers["User-Agent"].startswith("BarCal/0.1.0 (")
+        assert request.headers["User-Agent"].startswith(f"BarCal/{__version__} (")
         return product_response()
 
     db_path = tmp_path / "barcal.sqlite3"
@@ -76,7 +79,9 @@ def test_scan_save_and_reopen(tmp_path, photo):
     with TestClient(app) as client:
         assert "Фото штрихкода" in client.get("/").text
         assert client.get("/static/app.js").status_code == 200
-        assert client.get("/api/today").json()["totals"] == dict.fromkeys(PORTION, 0)
+        today = client.get("/api/today").json()
+        assert today["totals"] == dict.fromkeys(PORTION, 0)
+        assert today["entries"] == []
         scan = client.post("/api/scan", content=photo)
         assert scan.status_code == 200
         product = scan.json()
@@ -88,13 +93,38 @@ def test_scan_save_and_reopen(tmp_path, photo):
         first = client.post("/api/entries", json={"product": product, "grams": 25})
         assert first.status_code == 201
         assert first.json()["totals"] == PORTION
+        assert first.json()["entries"] == [
+            {"name": product["name"], "grams": 25, "portion": PORTION},
+        ]
         second = client.post("/api/entries", json={"product": product, "grams": 50})
         assert second.status_code == 201
         saved = second.json()
         assert saved["totals"] == {key: value * 3 for key, value in PORTION.items()}
+        assert [entry["grams"] for entry in saved["entries"]] == [50, 25]
 
     with TestClient(create_app(db_path)) as client:
         assert client.get("/api/today").json() == saved
+
+
+def test_today_includes_only_legacy_rows_for_current_day(tmp_path):
+    db_path = tmp_path / "legacy.sqlite3"
+    app = create_app(db_path)
+    with TestClient(app) as client:
+        day = date.fromisoformat(client.get("/api/today").json()["day"])
+        with sqlite3.connect(db_path) as db:
+            db.executemany(
+                """
+                INSERT INTO entries (day, barcode, name, grams, kcal, protein, fat, carbs)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    ((day - timedelta(days=1)).isoformat(), BARCODE, "Вчера", 50, 250, 4, 15, 26),
+                    (day.isoformat(), BARCODE, "Сегодня", 25, 125, 2, 7.5, 13),
+                ],
+            )
+        log = client.get("/api/today").json()
+        assert log["totals"] == PORTION
+        assert log["entries"] == [{"name": "Сегодня", "grams": 25, "portion": PORTION}]
 
 
 @pytest.mark.parametrize(("content", "limit", "status", "message"), [

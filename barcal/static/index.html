@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BarCal</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=0.2.0">
+  <script src="/static/app.js?v=0.2.0" defer></script>
 </head>
 <body>
   <main>
@@ -52,10 +52,25 @@
         <form id="entry">
           <label for="grams">Вес порции, г</label>
           <input id="grams" type="number" inputmode="decimal" min="0.1" max="10000" step="any" required>
+          <div id="portion-preview" hidden>
+            <h4>На порцию</h4>
+            <dl class="nutrition" id="portion">
+              <div><dt>Калории</dt><dd data-value="kcal"></dd></div>
+              <div><dt>Белки</dt><dd data-value="protein"></dd></div>
+              <div><dt>Жиры</dt><dd data-value="fat"></dd></div>
+              <div><dt>Углеводы</dt><dd data-value="carbs"></dd></div>
+            </dl>
+          </div>
           <button type="submit">Добавить в дневник</button>
         </form>
       </div>
       <p id="status" role="status" aria-live="polite" hidden></p>
+    </section>
+
+    <section aria-labelledby="entries-heading">
+      <h2 id="entries-heading">Записи за сегодня</h2>
+      <p id="entries-empty" hidden>Пока нет записей.</p>
+      <ul id="daily-entries" aria-live="polite"></ul>
     </section>
 
     <footer>Данные о продуктах предоставлены <a href="https://world.openfoodfacts.org/">Open Food Facts</a>.</footer>

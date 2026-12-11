@@ -3,8 +3,10 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 
+from . import __version__
+
 OFF_BASE_URL = "https://world.openfoodfacts.org"
-OFF_USER_AGENT = "BarCal/0.1.0 (https://github.com/YevheniiKhapilin/barcal)"
+OFF_USER_AGENT = f"BarCal/{__version__} (https://github.com/YevheniiKhapilin/barcal)"
 BARCODE_PATTERN = r"^(?:[0-9]{8}|[0-9]{12}|[0-9]{13})$"
 
 
