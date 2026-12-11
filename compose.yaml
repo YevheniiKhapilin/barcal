@@ -1,0 +1,13 @@
+services:
+  barcal:
+    build: .
+    ports:
+      - "${BARCAL_BIND_IP:-127.0.0.1}:8000:8000"
+    environment:
+      BARCAL_TIMEZONE: "${BARCAL_TIMEZONE:-Europe/Berlin}"
+    volumes:
+      - barcal-data:/data
+    restart: unless-stopped
+
+volumes:
+  barcal-data:

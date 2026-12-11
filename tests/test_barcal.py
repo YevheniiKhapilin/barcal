@@ -1,0 +1,158 @@
+from io import BytesIO
+
+import httpx
+import pytest
+import zxingcpp
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from barcal.barcodes import decode_barcode
+from barcal.main import create_app
+from barcal.products import NutritionPer100g
+
+BARCODE = "3017620422003"
+NUTRIMENTS = {
+    "energy-kcal_100g": 500,
+    "proteins_100g": 8,
+    "fat_100g": 30,
+    "carbohydrates_100g": 52,
+}
+PORTION = {"kcal": 125, "protein": 2, "fat": 7.5, "carbs": 13}
+
+
+def image_bytes(image, encoding="PNG", **kwargs):
+    output = BytesIO()
+    image.save(output, encoding, **kwargs)
+    return output.getvalue()
+
+
+def barcode_image(barcode=BARCODE, format=zxingcpp.BarcodeFormat.EAN13):
+    symbol = zxingcpp.create_barcode(barcode, format)
+    return Image.fromarray(zxingcpp.write_barcode_to_image(symbol, scale=4))
+
+
+def product_response(nutriments=NUTRIMENTS, **fields):
+    return httpx.Response(200, json={
+        "status": 1,
+        "product": {"product_name": "Шоколадная паста", "nutriments": nutriments, **fields},
+    })
+
+
+@pytest.fixture
+def photo():
+    exif = Image.Exif()
+    exif[274] = 6
+    rotated = barcode_image().transpose(Image.Transpose.ROTATE_90)
+    return image_bytes(rotated, "JPEG", exif=exif)
+
+
+def test_portion():
+    nutrition = NutritionPer100g(kcal=500, protein=8, fat=30, carbs=52)
+    assert nutrition.for_portion(25).model_dump() == PORTION
+
+
+@pytest.mark.parametrize(("code", "format", "expected"), [
+    ("96385074", zxingcpp.BarcodeFormat.EAN8, "96385074"),
+    ("036000291452", zxingcpp.BarcodeFormat.UPCA, "0036000291452"),
+    ("04252614", zxingcpp.BarcodeFormat.UPCE, "0042100005264"),
+])
+def test_decode_ean8_and_upc(code, format, expected):
+    assert decode_barcode(image_bytes(barcode_image(code, format))) == expected
+
+
+def test_decode_heic():
+    assert decode_barcode(image_bytes(barcode_image().convert("RGB"), "HEIF")) == BARCODE
+
+
+def test_scan_save_and_reopen(tmp_path, photo):
+    def lookup(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/api/v2/product/{BARCODE}.json"
+        assert "nutriments" in request.url.params["fields"]
+        assert request.headers["User-Agent"].startswith("BarCal/0.1.0 (")
+        return product_response()
+
+    db_path = tmp_path / "barcal.sqlite3"
+    app = create_app(db_path, off_transport=httpx.MockTransport(lookup))
+    with TestClient(app) as client:
+        assert "Фото штрихкода" in client.get("/").text
+        assert client.get("/static/app.js").status_code == 200
+        assert client.get("/api/today").json()["totals"] == dict.fromkeys(PORTION, 0)
+        scan = client.post("/api/scan", content=photo)
+        assert scan.status_code == 200
+        product = scan.json()
+        assert product["barcode"] == BARCODE
+        assert product["name"] == "Шоколадная паста"
+        assert product["per_100g"] == {"kcal": 500, "protein": 8, "fat": 30, "carbs": 52}
+        for grams in (0, -25, 10001, "NaN"):
+            assert client.post("/api/entries", json={"product": product, "grams": grams}).status_code == 422
+        first = client.post("/api/entries", json={"product": product, "grams": 25})
+        assert first.status_code == 201
+        assert first.json()["totals"] == PORTION
+        second = client.post("/api/entries", json={"product": product, "grams": 50})
+        assert second.status_code == 201
+        saved = second.json()
+        assert saved["totals"] == {key: value * 3 for key, value in PORTION.items()}
+
+    with TestClient(create_app(db_path)) as client:
+        assert client.get("/api/today").json() == saved
+
+
+@pytest.mark.parametrize(("content", "limit", "status", "message"), [
+    (b"not an image", 100, 422, "Не удалось открыть фото"),
+    (image_bytes(Image.new("L", (200, 200), 255)), 10000, 422, "не читается"),
+    (b"1234", 3, 413, "Фото больше 16 МБ"),
+])
+def test_bad_photo(tmp_path, monkeypatch, content, limit, status, message):
+    def unexpected_lookup(_):
+        pytest.fail("A bad upload must not contact Open Food Facts")
+
+    monkeypatch.setattr("barcal.main.MAX_UPLOAD_BYTES", limit)
+    app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(unexpected_lookup))
+    with TestClient(app) as client:
+        response = client.post("/api/scan", content=content)
+    assert response.status_code == status
+    assert message in response.json()["detail"]
+
+
+def test_image_pixel_limit(monkeypatch, photo):
+    monkeypatch.setattr("barcal.barcodes.MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(ValueError, match="Уменьшите разрешение"):
+        decode_barcode(photo)
+
+
+@pytest.mark.parametrize(("off_response", "status", "message"), [
+    (httpx.Response(404), 404, "не найден"),
+    (httpx.Response(200, json={"status": 0}), 404, "не найден"),
+    (httpx.Response(429), 503, "сейчас недоступен"),
+    (httpx.Response(502), 503, "сейчас недоступен"),
+    (httpx.Response(200, text="invalid JSON"), 503, "сейчас недоступен"),
+    (product_response({"energy-kcal_100g": 500}), 422, "нет полного набора"),
+    (product_response(product_quantity_unit="ml"), 422, "нет полного набора"),
+])
+def test_lookup_errors(tmp_path, photo, off_response, status, message):
+    app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(lambda _: off_response))
+    with TestClient(app) as client:
+        response = client.post("/api/scan", content=photo)
+    assert response.status_code == status
+    assert message in response.json()["detail"]
+
+
+def test_lookup_timeout(tmp_path, photo):
+    def timeout(request):
+        raise httpx.ReadTimeout("test timeout", request=request)
+
+    app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(timeout))
+    with TestClient(app) as client:
+        response = client.post("/api/scan", content=photo)
+    assert response.status_code == 503
+
+
+def test_kilojoules_fallback(tmp_path, photo):
+    nutriments = dict(NUTRIMENTS)
+    del nutriments["energy-kcal_100g"]
+    nutriments["energy-kj_100g"] = 418.4
+    transport = httpx.MockTransport(lambda _: product_response(nutriments))
+    with TestClient(create_app(tmp_path / "test.sqlite3", off_transport=transport)) as client:
+        response = client.post("/api/scan", content=photo)
+    assert response.status_code == 200
+    assert response.json()["per_100g"]["kcal"] == pytest.approx(100)
