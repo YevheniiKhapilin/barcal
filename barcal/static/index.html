@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BarCal</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.2.0">
-  <script src="/static/app.js?v=0.2.0" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=0.3.0">
+  <script src="/static/app.js?v=0.3.0" defer></script>
 </head>
 <body>
   <main>
@@ -68,10 +68,28 @@
     </section>
 
     <section aria-labelledby="entries-heading">
-      <h2 id="entries-heading">Записи за сегодня</h2>
+      <div class="section-title">
+        <h2 id="entries-heading">Записи за сегодня</h2>
+        <button id="refresh" class="secondary" type="button">Обновить</button>
+      </div>
+      <p id="log-status" role="status" hidden></p>
       <p id="entries-empty" hidden>Пока нет записей.</p>
       <ul id="daily-entries" aria-live="polite"></ul>
     </section>
+
+    <dialog id="editor" aria-labelledby="edit-name">
+      <form id="edit-form">
+        <h3 id="edit-name"></h3>
+        <label for="edit-grams">Вес порции, г</label>
+        <input id="edit-grams" type="number" inputmode="decimal" min="0.1" max="10000" step="any" required>
+        <p id="edit-status" role="alert" hidden></p>
+        <button type="submit">Сохранить</button>
+        <div class="actions">
+          <button type="button" class="secondary" id="cancel">Отмена</button>
+          <button type="button" class="secondary danger" id="remove">Удалить</button>
+        </div>
+      </form>
+    </dialog>
 
     <footer>Данные о продуктах предоставлены <a href="https://world.openfoodfacts.org/">Open Food Facts</a>.</footer>
   </main>

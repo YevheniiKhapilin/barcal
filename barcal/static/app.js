@@ -11,7 +11,14 @@ const dailyStatus = document.querySelector("#daily-status");
 const number = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
 const dayLabel = new Intl.DateTimeFormat("ru", { dateStyle: "long", timeZone: "UTC" });
 let product;
-let entrySaved = false;
+const editor = document.querySelector("#editor");
+const editForm = document.querySelector("#edit-form");
+const editGrams = document.querySelector("#edit-grams");
+const editStatus = document.querySelector("#edit-status");
+const logStatus = document.querySelector("#log-status");
+let selectedEntry;
+let busy = false;
+let requestId = 0;
 
 function setStatus(element, message, error = false) {
   element.textContent = message;
@@ -27,7 +34,8 @@ function renderNutrition(parent, values) {
 }
 
 function renderEntries(entries) {
-  const items = entries.map(({ name, grams, portion }) => {
+  const items = entries.map((entry) => {
+    const { name, grams, portion } = entry;
     const item = document.createElement("li");
     const title = document.createElement("strong");
     title.textContent = name;
@@ -39,7 +47,21 @@ function renderEntries(entries) {
       "Ж " + number.format(portion.fat) + " г",
       "У " + number.format(portion.carbs) + " г",
     ].join(" · ");
-    item.append(title, details);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.disabled = busy;
+    edit.className = "secondary";
+    edit.textContent = "Изменить";
+    edit.setAttribute("aria-label", "Изменить порцию: " + name);
+    edit.addEventListener("click", () => {
+      selectedEntry = entry;
+      document.querySelector("#edit-name").textContent = name;
+      editGrams.value = grams;
+      setStatus(editStatus, "");
+      editor.showModal();
+      editGrams.select();
+    });
+    item.append(title, details, edit);
     return item;
   });
   dailyEntries.replaceChildren(...items);
@@ -72,7 +94,9 @@ async function api(url, options) {
   }
   const body = await response.json().catch(() => null);
   if (!response.ok || !body) {
-    throw new Error(typeof body?.detail === "string" ? body.detail : "Запрос не выполнен. Проверьте данные и повторите.");
+    const error = new Error(typeof body?.detail === "string" ? body.detail : "Проверьте данные и повторите.");
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -84,9 +108,10 @@ function clearProduct() {
   entryForm.reset();
 }
 
-function setBusy(busy) {
-  for (const control of document.querySelectorAll("form button, form input")) {
-    control.disabled = busy;
+function setBusy(value) {
+  busy = value;
+  for (const control of document.querySelectorAll("button, input")) {
+    control.disabled = value;
   }
 }
 
@@ -134,7 +159,8 @@ entryForm.addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ product, grams: grams.valueAsNumber }),
     });
-    entrySaved = true;
+    requestId++;
+    setStatus(logStatus, "");
     renderDay(result);
     clearProduct();
     scanForm.reset();
@@ -146,8 +172,61 @@ entryForm.addEventListener("submit", async (event) => {
   }
 });
 
-api("/api/today").then((result) => {
-  if (!entrySaved) renderDay(result);
-}).catch((error) => {
-  if (!entrySaved) setStatus(dailyStatus, error.message, true);
+async function refreshDay() {
+  if (busy || editor.open) return;
+  const current = ++requestId;
+  setStatus(logStatus, "");
+  try {
+    const result = await api("/api/today", { cache: "no-store" });
+    if (current === requestId) renderDay(result);
+  } catch (error) {
+    if (current === requestId) setStatus(dailyStatus, error.message, true);
+  }
+}
+
+async function changeEntry(method) {
+  if (busy) return;
+  const options = { method };
+  if (method === "PATCH") {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify({ grams: editGrams.valueAsNumber });
+  }
+  requestId++;
+  setBusy(true);
+  setStatus(editStatus, "");
+  try {
+    const result = await api("/api/entries/" + selectedEntry.revision, options);
+    renderDay(result);
+    editor.close();
+    setStatus(statusLine, "");
+    setStatus(logStatus, method === "PATCH" ? "Вес порции обновлён." : "Запись удалена.");
+  } catch (error) {
+    if (error.status === 409) {
+      editor.close();
+      setStatus(logStatus, error.message, true);
+    } else {
+      setStatus(editStatus, error.message, true);
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
+editForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  changeEntry("PATCH");
 });
+editor.addEventListener("cancel", (event) => {
+  if (busy) event.preventDefault();
+});
+document.querySelector("#cancel").addEventListener("click", () => editor.close());
+document.querySelector("#remove").addEventListener("click", () => {
+  if (window.confirm("Удалить из дневника «" + selectedEntry.name + "»?")) {
+    changeEntry("DELETE");
+  }
+});
+document.querySelector("#refresh").addEventListener("click", refreshDay);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshDay();
+});
+refreshDay();
