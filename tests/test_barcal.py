@@ -93,9 +93,11 @@ def test_scan_save_and_reopen(tmp_path, photo):
         first = client.post("/api/entries", json={"product": product, "grams": 25})
         assert first.status_code == 201
         assert first.json()["totals"] == PORTION
-        assert first.json()["entries"] == [
-            {"name": product["name"], "grams": 25, "portion": PORTION},
-        ]
+        saved_entry, = first.json()["entries"]
+        assert saved_entry["revision"]
+        assert saved_entry["name"] == product["name"]
+        assert saved_entry["grams"] == 25
+        assert saved_entry["portion"] == PORTION
         second = client.post("/api/entries", json={"product": product, "grams": 50})
         assert second.status_code == 201
         saved = second.json()
@@ -124,7 +126,12 @@ def test_today_includes_only_legacy_rows_for_current_day(tmp_path):
             )
         log = client.get("/api/today").json()
         assert log["totals"] == PORTION
-        assert log["entries"] == [{"name": "Сегодня", "grams": 25, "portion": PORTION}]
+        assert len(log["entries"]) == 1
+        assert log["entries"][0]["name"] == "Сегодня"
+        with sqlite3.connect(db_path) as db:
+            yesterday = db.execute("SELECT revision FROM entries WHERE name = 'Вчера'").fetchone()[0]
+        assert client.delete(f"/api/entries/{yesterday}").status_code == 409
+        assert client.patch(f"/api/entries/{yesterday}", json={"grams": 10}).status_code == 409
 
 
 @pytest.mark.parametrize(("content", "limit", "status", "message"), [
@@ -186,3 +193,35 @@ def test_kilojoules_fallback(tmp_path, photo):
         response = client.post("/api/scan", content=photo)
     assert response.status_code == 200
     assert response.json()["per_100g"]["kcal"] == pytest.approx(100)
+
+
+def test_edit_and_delete_legacy_portion(tmp_path):
+    path = tmp_path / "diary.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("""
+            CREATE TABLE entries (
+                id INTEGER PRIMARY KEY, day TEXT, barcode TEXT, name TEXT, grams REAL,
+                kcal REAL, protein REAL, fat REAL, carbs REAL
+            )
+        """)
+        db.execute("INSERT INTO entries VALUES (1, date('now'), ?, 'Паста', 25, 125, 2, 7.5, 13)", (BARCODE,))
+
+    with TestClient(create_app(path, timezone="UTC")) as client:
+        entry = client.get("/api/today").json()["entries"][0]
+        url = "/api/entries/" + entry["revision"]
+        for weight in (0, -1, 10001):
+            assert client.patch(url, json={"grams": weight}).status_code == 422
+        result = client.patch(url, json={"grams": 12.5}).json()
+        assert result["totals"] == {key: value / 2 for key, value in PORTION.items()}
+        updated = result["entries"][0]
+        assert updated["grams"] == 12.5
+        assert client.delete(url).status_code == 409
+        assert client.patch(url, json={"grams": 40}).status_code == 409
+
+    with TestClient(create_app(path, timezone="UTC")) as client:
+        assert client.get("/api/today").json() == result
+        url = "/api/entries/" + updated["revision"]
+        deleted = client.delete(url).json()
+        assert deleted["entries"] == []
+        assert deleted["totals"] == dict.fromkeys(PORTION, 0)
+        assert client.delete(url).status_code == 409

@@ -45,12 +45,16 @@ CREATE INDEX IF NOT EXISTS entries_day ON entries (day);
 """
 
 
-class EntryInput(BaseModel):
-    product: Product
+class PortionInput(BaseModel):
     grams: Annotated[FiniteFloat, Field(ge=0.1, le=10000)]
 
 
+class EntryInput(PortionInput):
+    product: Product
+
+
 class DailyEntry(BaseModel):
+    revision: str
     name: str
     grams: float
     portion: Nutrition
@@ -76,6 +80,21 @@ def create_app(
         database.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(database) as db:
             await db.executescript(SCHEMA)
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute("PRAGMA table_info(entries)") as cursor:
+                columns = {row[1] for row in await cursor.fetchall()}
+            if "revision" not in columns:
+                await db.execute("ALTER TABLE entries ADD COLUMN revision TEXT")
+            await db.execute("UPDATE entries SET revision = hex(randomblob(16)) WHERE revision IS NULL")
+            await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS entries_revision ON entries(revision)")
+            await db.execute("""
+                CREATE TRIGGER IF NOT EXISTS assign_revision AFTER INSERT ON entries
+                WHEN NEW.revision IS NULL
+                BEGIN
+                    UPDATE entries SET revision = hex(randomblob(16)) WHERE id = NEW.id;
+                END;
+            """)
+            await db.commit()
         async with httpx.AsyncClient(
             base_url=OFF_BASE_URL,
             headers={"User-Agent": os.getenv("BARCAL_USER_AGENT", OFF_USER_AGENT)},
@@ -117,7 +136,7 @@ def create_app(
     async def daily_log(db: aiosqlite.Connection, day: date) -> DailyLog:
         async with db.execute(
             """
-            SELECT name, grams, kcal, protein, fat, carbs
+            SELECT revision, name, grams, kcal, protein, fat, carbs
             FROM entries WHERE day = ? ORDER BY id DESC
             """,
             (day.isoformat(),),
@@ -125,11 +144,12 @@ def create_app(
             rows = await cursor.fetchall()
         entries = [
             DailyEntry(
+                revision=revision,
                 name=name,
                 grams=grams,
                 portion=Nutrition(kcal=kcal, protein=protein, fat=fat, carbs=carbs),
             )
-            for name, grams, kcal, protein, fat, carbs in rows
+            for revision, name, grams, kcal, protein, fat, carbs in rows
         ]
         totals = Nutrition(**{
             key: fsum(getattr(entry.portion, key) for entry in entries)
@@ -162,6 +182,42 @@ def create_app(
             log = await daily_log(db, day)
             await db.commit()
         return log
+
+    async def change_entry(revision: str, grams: float | None) -> DailyLog:
+        day = datetime.now(local_zone).date()
+        async with aiosqlite.connect(database) as db:
+            if grams is None:
+                cursor = await db.execute(
+                    "DELETE FROM entries WHERE revision = ? AND day = ?",
+                    (revision, day.isoformat()),
+                )
+            else:
+                # SQLite evaluates every expression using the original row.
+                cursor = await db.execute(
+                    """
+                    UPDATE entries SET
+                        kcal = kcal * :weight / grams,
+                        protein = protein * :weight / grams,
+                        fat = fat * :weight / grams,
+                        carbs = carbs * :weight / grams,
+                        grams = :weight, revision = hex(randomblob(16))
+                    WHERE revision = :revision AND day = :day
+                    """,
+                    {"weight": grams, "revision": revision, "day": day.isoformat()},
+                )
+            if cursor.rowcount != 1:
+                raise HTTPException(409, "Запись изменилась или уже недоступна. Обновите дневник.")
+            log = await daily_log(db, day)
+            await db.commit()
+            return log
+
+    @app.patch("/api/entries/{revision}")
+    async def edit_entry(revision: str, portion: PortionInput) -> DailyLog:
+        return await change_entry(revision, portion.grams)
+
+    @app.delete("/api/entries/{revision}")
+    async def delete_entry(revision: str) -> DailyLog:
+        return await change_entry(revision, None)
 
     return app
 
