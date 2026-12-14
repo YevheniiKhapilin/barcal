@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Нет связи · BarCal</title>
+  <style>
+    body {
+      display: grid; place-items: center; margin: 0; min-height: 100svh;
+      font: 1rem/1.5 -apple-system, system-ui, sans-serif;
+      background: radial-gradient(ellipse at 30% 5%, #ff856428, transparent 65%),
+                  radial-gradient(ellipse at 90% 95%, #8881ff29, transparent 65%), Canvas;
+    }
+    main {
+      max-width: 20rem; text-align: center;
+      padding: max(2rem, env(safe-area-inset-top)) max(2rem, env(safe-area-inset-right))
+               max(2rem, env(safe-area-inset-bottom)) max(2rem, env(safe-area-inset-left));
+    }
+    svg { color: #f53858; }
+    h1 { font-size: 1.65rem; letter-spacing: -.04em; margin: 1rem 0 .4rem; }
+    p { margin: 0 0 1.6rem; }
+    a {
+      display: block; padding: .85rem; border-radius: 1rem; text-decoration: none;
+      background: linear-gradient(115deg, #dd3039, #cd114c); color: white; font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" width="56" height="56" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+      <path d="M2 8q1-1 2-1.6M8 5a15 15 0 0 1 14 3M5 12q2-1.8 4-2.2M13.5 9.5q3 .3 5.5 2.5M8.5 16a5 5 0 0 1 6-1M12 19h.01M3 3l18 18"/>
+    </svg>
+    <h1>Нет связи с BarCal</h1>
+    <p>Проверьте подключение к сети. Если дневник работает на компьютере, убедитесь, что он включён и сервер запущен.</p>
+    <a href="/">Повторить попытку</a>
+  </main>
+</body>
+</html>

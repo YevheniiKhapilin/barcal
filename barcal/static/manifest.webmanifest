@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "BarCal",
+  "short_name": "BarCal",
+  "description": "Личный дневник калорий и БЖУ по фото штрихкода",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#faf9fc",
+  "theme_color": "#faf9fc",
+  "icons": [
+    { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

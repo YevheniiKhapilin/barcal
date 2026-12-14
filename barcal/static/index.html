@@ -2,13 +2,51 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#faf9fc">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="BarCal">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png">
+  <script src="/static/pwa.js?v=0.4.0a2"></script>
   <link rel="icon" href="/static/mark.svg">
   <title>BarCal</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.4.0a1">
-  <script src="/static/app.js?v=0.4.0a1" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=0.4.0a2">
+  <script src="/static/app.js?v=0.4.0a2" defer></script>
 </head>
 <body>
+  <div class="tools">
+    <button id="install" type="button" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 9H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-2M12 15V2m-4 4 4-4 4 4"/>
+      </svg>
+      На экран «Домой»
+    </button>
+    <label class="theme">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>
+      </svg>
+      <select id="theme" aria-label="Оформление">
+        <option value="auto">Как в системе</option>
+        <option value="light">Светлая тема</option>
+        <option value="dark">Тёмная тема</option>
+      </select>
+    </label>
+  </div>
+  <dialog id="instructions" aria-labelledby="install-title">
+    <img src="/static/mark.svg" width="56" height="56" alt="">
+    <h2 id="install-title">BarCal на iPhone</h2>
+    <p id="install-note" hidden></p>
+    <ol>
+      <li>Откройте BarCal в Safari на iPhone.</li>
+      <li>Нажмите «Поделиться» и выберите «На экран “Домой”».</li>
+      <li>Включите «Открывать как веб-приложение», если есть такой переключатель, и нажмите «Добавить».</li>
+    </ol>
+    <form method="dialog"><button>Готово</button></form>
+  </dialog>
   <div class="welcome" id="welcome">
     <div class="signin">
       <img class="mark" src="/static/mark.svg" width="80" height="80" alt="">
