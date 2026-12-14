@@ -11,11 +11,12 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png">
-  <script src="/static/pwa.js?v=0.4.0a2"></script>
+  <script src="/static/pwa.js?v=0.4.0a3"></script>
   <link rel="icon" href="/static/mark.svg">
   <title>BarCal</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.4.0a2">
-  <script src="/static/app.js?v=0.4.0a2" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=0.4.0a3">
+  <script src="/static/goals.js?v=0.4.0a3" defer></script>
+  <script src="/static/app.js?v=0.4.0a3" defer></script>
 </head>
 <body>
   <div class="tools">
@@ -96,12 +97,34 @@
         <h2 id="daily-heading">Сегодня</h2>
         <time id="day"></time>
       </div>
-      <dl class="nutrition" id="daily" aria-live="polite">
-        <div><dt>Калории</dt><dd data-value="kcal">—</dd></div>
-        <div><dt>Белки</dt><dd data-value="protein">—</dd></div>
-        <div><dt>Жиры</dt><dd data-value="fat">—</dd></div>
-        <div><dt>Углеводы</dt><dd data-value="carbs">—</dd></div>
-      </dl>
+      <div class="summary">
+        <div class="rings" aria-hidden="true">
+          <svg viewBox="0 0 180 180" fill="none" stroke-width="11">
+            <g transform="rotate(-90 90 90)" stroke="currentColor">
+              <g class="kcal"><circle cx="90" cy="90" r="83"/><circle cx="90" cy="90" r="83" pathLength="100" data-ring="kcal"/></g>
+              <g class="protein"><circle cx="90" cy="90" r="69"/><circle cx="90" cy="90" r="69" pathLength="100" data-ring="protein"/></g>
+              <g class="fat"><circle cx="90" cy="90" r="55"/><circle cx="90" cy="90" r="55" pathLength="100" data-ring="fat"/></g>
+              <g class="carbs"><circle cx="90" cy="90" r="41"/><circle cx="90" cy="90" r="41" pathLength="100" data-ring="carbs"/></g>
+            </g>
+          </svg>
+          <div class="ring-center">
+            <svg viewBox="0 0 24 24" fill="currentColor" class="kcal">
+              <path d="M12 1C13 6 6 8 8 13c-2-1-2-3-2-4C-1 18 10 26 17 21c7-5 3-14-5-20Zm0 20c-4-1-3-5-.2-8 0 2 3 3 3 5.2 0 1.6-1.3 2.8-2.8 2.8Z"/>
+            </svg>
+            <strong id="percent"></strong>
+          </div>
+        </div>
+        <dl id="daily" aria-live="polite">
+          <div class="kcal"><dt>Калории</dt><dd data-value="kcal">—</dd></div>
+          <div class="protein"><dt>Белки</dt><dd data-value="protein">—</dd></div>
+          <div class="fat"><dt>Жиры</dt><dd data-value="fat">—</dd></div>
+          <div class="carbs"><dt>Углеводы</dt><dd data-value="carbs">—</dd></div>
+        </dl>
+      </div>
+      <div class="goal-footer">
+        <p id="balance" role="status">Дневная цель</p>
+        <button type="button" class="secondary" id="open-goals">Задать цель</button>
+      </div>
       <p id="daily-status" role="status" hidden></p>
     </section>
 
@@ -153,6 +176,77 @@
       <p id="entries-empty" hidden>Пока нет записей.</p>
       <ul id="daily-entries" aria-live="polite"></ul>
     </section>
+
+    <dialog id="goals" aria-labelledby="goals-title">
+      <div class="goal-heading">
+        <h2 id="goals-title">Дневная цель</h2>
+        <button type="button" class="secondary" id="close-goals" aria-label="Закрыть настройки цели">×</button>
+      </div>
+      <div class="modes" role="group" aria-label="Способ расчёта">
+        <button type="button" id="manual-mode" aria-pressed="true">Вручную</button>
+        <button type="button" id="auto-mode" aria-pressed="false">Рассчитать</button>
+      </div>
+      <form id="goal-form" autocomplete="off">
+        <fieldset id="manual-fields">
+          <legend>Дневные значения</legend>
+          <label>Калории, ккал<input name="kcal" type="number" inputmode="numeric" min="1" max="12000" required></label>
+          <label>Белки, г<input name="protein" type="number" inputmode="decimal" min="0.1" max="3000" step="0.1" required></label>
+          <label>Жиры, г<input name="fat" type="number" inputmode="decimal" min="0.1" max="3000" step="0.1" required></label>
+          <label>Углеводы, г<input name="carbs" type="number" inputmode="decimal" min="0.1" max="3000" step="0.1" required></label>
+          <small class="wide" id="macro-energy">Укажите калории и БЖУ или выберите «Рассчитать».</small>
+        </fieldset>
+        <fieldset id="auto-fields" hidden disabled>
+          <legend>Расчёт для взрослых от 19 лет</legend>
+          <label>Пол
+            <select name="sex" required>
+              <option value="">Выберите</option>
+              <option value="female">Женский</option>
+              <option value="male">Мужской</option>
+            </select>
+          </label>
+          <label>Возраст, лет<input name="age" type="number" inputmode="numeric" min="19" max="100" required></label>
+          <label>Рост, см<input name="height_cm" type="number" inputmode="decimal" min="120" max="230" step="0.1" required></label>
+          <label>Вес, кг<input name="weight_kg" type="number" inputmode="decimal" min="30" max="300" step="0.1" required></label>
+          <label class="wide">Активность
+            <select name="activity" required>
+              <option value="">Выберите уровень</option>
+              <option value="inactive">Минимальная</option>
+              <option value="low">Низкая</option>
+              <option value="active">Активный образ жизни</option>
+              <option value="very_active">Очень высокая</option>
+            </select>
+          </label>
+          <label class="wide">Цель
+            <select name="objective">
+              <option value="lose">Снижение веса</option>
+              <option value="maintain" selected>Поддержание веса</option>
+              <option value="gain">Набор веса</option>
+            </select>
+          </label>
+          <small class="wide">Расчёт для взрослых от 19 лет. Не подходит при беременности и кормлении грудью. Данные для расчёта не сохраняются.</small>
+          <details class="wide">
+            <summary>Как считается цель</summary>
+            Оценка по формулам EER Health Canada. Для снижения и набора веса BarCal вычитает или добавляет 10%, до 300 ккал в день.
+            На белки приходится 20% энергии, на жиры 30%, на углеводы 50%. Это ориентир, который можно изменить вручную.
+          </details>
+        </fieldset>
+        <div id="goal-preview" hidden aria-live="polite">
+          <strong id="preview-energy"></strong>
+          <p id="preview-macros"></p>
+          <button type="button" class="secondary" id="adjust-goal">Изменить вручную</button>
+        </div>
+        <button type="submit" id="save-goal">Сохранить цель</button>
+        <button type="button" class="secondary" id="disable-goal" hidden>Отключить цель</button>
+      </form>
+      <div id="confirm-disable" hidden>
+        <p>Отключить цель с сегодняшнего дня? Все записи о питании сохранятся.</p>
+        <div class="actions">
+          <button type="button" class="secondary" id="keep-goal">Отмена</button>
+          <button type="button" id="remove-goal">Отключить</button>
+        </div>
+      </div>
+      <p id="goal-error" role="alert" hidden></p>
+    </dialog>
 
     <dialog id="editor" aria-labelledby="edit-name">
       <form id="edit-form">

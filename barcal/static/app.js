@@ -80,7 +80,7 @@ function renderDay(result) {
   const day = document.querySelector("#day");
   day.dateTime = result.day;
   day.textContent = dayLabel.format(new Date(result.day));
-  renderNutrition("#daily", result.totals);
+  renderGoals(result.totals, result.goal);
   renderEntries(result.entries);
   setStatus(dailyStatus, "");
 }
@@ -177,7 +177,7 @@ entryForm.addEventListener("submit", async (event) => {
 });
 
 async function refreshDay() {
-  if (busy || editor.open) return;
+  if (busy || editor.open || goalsDialog.open) return;
   const current = ++requestId;
   setStatus(logStatus, "");
   try {
@@ -275,6 +275,7 @@ function openDiary(session) {
 function lockDiary() {
   diary.hidden = true;
   editor.close();
+  goalsDialog.close();
   location.reload();
 }
 

@@ -18,9 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, accounts
+from . import __version__, accounts, goals
 from .accounts import Account
 from .barcodes import MAX_UPLOAD_BYTES, PhotoError, decode_barcode
+from .goals import Goal, GoalInput
 from .products import (
     OFF_BASE_URL,
     OFF_USER_AGENT,
@@ -68,6 +69,7 @@ class DailyEntry(BaseModel):
 class DailyLog(BaseModel):
     day: date
     totals: Nutrition
+    goal: Goal | None
     entries: list[DailyEntry]
 
 
@@ -86,7 +88,7 @@ def create_app(
         app.state.hash_slots = asyncio.Semaphore(2)
         database.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(database) as db:
-            await db.executescript(accounts.SCHEMA + SCHEMA)
+            await db.executescript(accounts.SCHEMA + goals.SCHEMA + SCHEMA)
             await db.execute("BEGIN IMMEDIATE")
             async with db.execute("PRAGMA table_info(entries)") as cursor:
                 columns = {row[1] for row in await cursor.fetchall()}
@@ -132,6 +134,8 @@ def create_app(
     async def validation_error(request: Request, exc: RequestValidationError):
         if request.url.path.startswith("/api/auth/"):
             return JSONResponse({"detail": "Проверьте логин и длину пароля."}, status_code=422)
+        if request.url.path.startswith("/api/goals"):
+            return JSONResponse({"detail": "Проверьте значения и заполните все поля цели."}, status_code=422)
         return await request_validation_exception_handler(request, exc)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -197,7 +201,28 @@ def create_app(
             key: fsum(getattr(entry.portion, key) for entry in entries)
             for key in Nutrition.model_fields
         })
-        return DailyLog(day=day, totals=totals, entries=entries)
+        goal = await goals.read_goal(db, user_id, day)
+        return DailyLog(day=day, totals=totals, entries=entries, goal=goal)
+
+    @app.post("/api/goals/preview")
+    async def preview_goal(data: GoalInput, user: Account) -> Goal:
+        return goals.calculate(data)
+
+    async def save_goal(user_id: int, goal: Goal | None) -> DailyLog:
+        day = datetime.now(local_zone).date()
+        async with aiosqlite.connect(database) as db:
+            await goals.write_goal(db, user_id, day, goal)
+            log = await daily_log(db, day, user_id)
+            await db.commit()
+            return log
+
+    @app.put("/api/goals")
+    async def set_goal(data: GoalInput, user: Account) -> DailyLog:
+        return await save_goal(user.id, goals.calculate(data))
+
+    @app.delete("/api/goals")
+    async def disable_goal(user: Account) -> DailyLog:
+        return await save_goal(user.id, None)
 
     @app.get("/api/today")
     async def today(user: Account) -> DailyLog:
