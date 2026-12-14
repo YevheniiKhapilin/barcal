@@ -85,7 +85,10 @@ function renderDay(result) {
   setStatus(dailyStatus, "");
 }
 
-async function api(url, options) {
+async function api(url, options = {}) {
+  if (csrf) {
+    options.headers = { ...options.headers, "X-BarCal": csrf };
+  }
   let response;
   try {
     response = await fetch(url, options);
@@ -96,6 +99,7 @@ async function api(url, options) {
   if (!response.ok || !body) {
     const error = new Error(typeof body?.detail === "string" ? body.detail : "Проверьте данные и повторите.");
     error.status = response.status;
+    if (csrf && [401, 403].includes(response.status)) lockDiary();
     throw error;
   }
   return body;
@@ -226,7 +230,111 @@ document.querySelector("#remove").addEventListener("click", () => {
   }
 });
 document.querySelector("#refresh").addEventListener("click", refreshDay);
+
+const auth = document.querySelector("#auth");
+const password = document.querySelector("#password");
+const reveal = document.querySelector("#reveal");
+const welcome = document.querySelector("#welcome");
+const diary = document.querySelector("main");
+const authStatus = document.querySelector("#auth-status");
+let csrf;
+let registering = false;
+
+function setPasswordVisible(visible) {
+  password.type = visible ? "text" : "password";
+  reveal.setAttribute("aria-pressed", visible);
+  reveal.setAttribute("aria-label", visible ? "Скрыть пароль" : "Показать пароль");
+}
+
+function setMode(create) {
+  registering = create;
+  document.querySelector("#register").setAttribute("aria-pressed", create);
+  document.querySelector("#login").setAttribute("aria-pressed", !create);
+  document.querySelector("#login-hint").hidden = !create;
+  document.querySelector("#submit-auth").textContent = create ? "Создать аккаунт" : "Войти";
+  password.placeholder = create ? "Минимум 10 символов" : "Введите пароль";
+  password.autocomplete = create ? "new-password" : "current-password";
+  password.value = "";
+  setPasswordVisible(false);
+  setStatus(authStatus, "");
+}
+
+document.querySelector("#login").onclick = () => setMode(false);
+document.querySelector("#register").onclick = () => setMode(true);
+reveal.onclick = () => setPasswordVisible(password.type === "password");
+
+function openDiary(session) {
+  csrf = session.csrf;
+  document.querySelector("#name").textContent = "@" + session.username;
+  auth.reset();
+  welcome.hidden = true;
+  diary.hidden = false;
+  refreshDay();
+}
+
+function lockDiary() {
+  diary.hidden = true;
+  editor.close();
+  location.reload();
+}
+
+auth.onsubmit = async (event) => {
+  event.preventDefault();
+  setStatus(authStatus, "");
+  const credentials = Object.fromEntries(new FormData(auth));
+  setBusy(true);
+  try {
+    const session = await api(registering ? "/api/auth/register" : "/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-BarCal": "login" },
+      body: JSON.stringify(credentials),
+    });
+    setBusy(false);
+    openDiary(session);
+  } catch (error) {
+    setStatus(authStatus, error.message, true);
+    setBusy(false);
+  }
+};
+
+document.querySelector("#logout").onclick = async () => {
+  setBusy(true);
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+    lockDiary();
+  } catch (error) {
+    setBusy(false);
+    setStatus(dailyStatus, error.message, true);
+  }
+};
+
+async function checkSession() {
+  try {
+    const session = await api("/api/auth/session");
+    if (!csrf) openDiary(session);
+    else if (session.csrf !== csrf) lockDiary();
+    else refreshDay();
+  } catch (error) {
+    if (csrf) {
+      setStatus(dailyStatus, error.message, true);
+      return;
+    }
+    auth.hidden = false;
+    setStatus(authStatus, error.status === 401 ? "" : error.message, true);
+  }
+}
+
+api("/api/server").then((server) => {
+  for (const label of document.querySelectorAll(".server")) {
+    label.textContent = server.public_url ? "Адрес сервера · " + server.public_url : "Локальный режим · VPS не подключён";
+    label.hidden = false;
+  }
+}).catch(() => {});
+
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshDay();
+  if (!document.hidden && !busy) checkSession();
 });
-refreshDay();
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) checkSession();
+});
+checkSession();

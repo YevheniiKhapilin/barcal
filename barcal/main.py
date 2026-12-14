@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,12 +11,15 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__
+from . import __version__, accounts
+from .accounts import Account
 from .barcodes import MAX_UPLOAD_BYTES, PhotoError, decode_barcode
 from .products import (
     OFF_BASE_URL,
@@ -27,6 +31,7 @@ from .products import (
     UnknownProduct,
     find_product,
 )
+from .server import public_url
 
 STATIC = Path(__file__).with_name("static")
 SCHEMA = """
@@ -73,16 +78,21 @@ def create_app(
     off_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     database = Path(db_path or os.getenv("BARCAL_DB_PATH", "data/barcal.sqlite3"))
+    origin = public_url()
     local_zone = ZoneInfo(timezone or os.getenv("BARCAL_TIMEZONE", "Europe/Berlin"))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.hash_slots = asyncio.Semaphore(2)
         database.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(database) as db:
-            await db.executescript(SCHEMA)
+            await db.executescript(accounts.SCHEMA + SCHEMA)
             await db.execute("BEGIN IMMEDIATE")
             async with db.execute("PRAGMA table_info(entries)") as cursor:
                 columns = {row[1] for row in await cursor.fetchall()}
+            if "user_id" not in columns:
+                await db.execute("ALTER TABLE entries ADD COLUMN user_id INTEGER REFERENCES users(id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS entries_user_day ON entries(user_id, day)")
             if "revision" not in columns:
                 await db.execute("ALTER TABLE entries ADD COLUMN revision TEXT")
             await db.execute("UPDATE entries SET revision = hex(randomblob(16)) WHERE revision IS NULL")
@@ -105,14 +115,37 @@ def create_app(
             yield
 
     app = FastAPI(title="BarCal", version=__version__, lifespan=lifespan)
+    app.state.database = database
+    app.state.secure = bool(origin)
+    app.include_router(accounts.router)
+
+    @app.middleware("http")
+    async def privacy(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/") or request.url.path == "/":
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/auth/"):
+            return JSONResponse({"detail": "Проверьте логин и длину пароля."}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/api/server")
+    async def server() -> dict:
+        return {"public_url": origin, "mode": "configured" if origin else "local"}
+
     @app.post("/api/scan")
-    async def scan(request: Request) -> Product:
+    async def scan(request: Request, user: Account) -> Product:
         photo = bytearray()
         async for chunk in request.stream():
             if len(photo) + len(chunk) > MAX_UPLOAD_BYTES:
@@ -133,13 +166,13 @@ def create_app(
         except SourceUnavailable as exc:
             raise HTTPException(503, "Open Food Facts сейчас недоступен. Попробуйте позже.") from exc
 
-    async def daily_log(db: aiosqlite.Connection, day: date) -> DailyLog:
+    async def daily_log(db: aiosqlite.Connection, day: date, user_id: int) -> DailyLog:
         async with db.execute(
             """
             SELECT revision, name, grams, kcal, protein, fat, carbs
-            FROM entries WHERE day = ? ORDER BY id DESC
+            FROM entries WHERE day = ? AND user_id = ? ORDER BY id DESC
             """,
-            (day.isoformat(),),
+            (day.isoformat(), user_id),
         ) as cursor:
             rows = await cursor.fetchall()
         entries = [
@@ -158,38 +191,38 @@ def create_app(
         return DailyLog(day=day, totals=totals, entries=entries)
 
     @app.get("/api/today")
-    async def today() -> DailyLog:
+    async def today(user: Account) -> DailyLog:
         day = datetime.now(local_zone).date()
         async with aiosqlite.connect(database) as db:
-            return await daily_log(db, day)
+            return await daily_log(db, day, user.id)
 
     @app.post("/api/entries", status_code=201)
-    async def add_entry(entry: EntryInput) -> DailyLog:
+    async def add_entry(entry: EntryInput, user: Account) -> DailyLog:
         day = datetime.now(local_zone).date()
         product = entry.product
         portion = product.per_100g.for_portion(entry.grams)
         async with aiosqlite.connect(database) as db:
             await db.execute(
                 """
-                INSERT INTO entries (day, barcode, name, grams, kcal, protein, fat, carbs)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO entries (day, barcode, name, grams, kcal, protein, fat, carbs, user_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     day.isoformat(), product.barcode, product.name, entry.grams,
-                    portion.kcal, portion.protein, portion.fat, portion.carbs,
+                    portion.kcal, portion.protein, portion.fat, portion.carbs, user.id,
                 ),
             )
-            log = await daily_log(db, day)
+            log = await daily_log(db, day, user.id)
             await db.commit()
         return log
 
-    async def change_entry(revision: str, grams: float | None) -> DailyLog:
+    async def change_entry(revision: str, grams: float | None, user_id: int) -> DailyLog:
         day = datetime.now(local_zone).date()
         async with aiosqlite.connect(database) as db:
             if grams is None:
                 cursor = await db.execute(
-                    "DELETE FROM entries WHERE revision = ? AND day = ?",
-                    (revision, day.isoformat()),
+                    "DELETE FROM entries WHERE revision = ? AND day = ? AND user_id = ?",
+                    (revision, day.isoformat(), user_id),
                 )
             else:
                 # SQLite evaluates every expression using the original row.
@@ -201,23 +234,23 @@ def create_app(
                         fat = fat * :weight / grams,
                         carbs = carbs * :weight / grams,
                         grams = :weight, revision = hex(randomblob(16))
-                    WHERE revision = :revision AND day = :day
+                    WHERE revision = :revision AND day = :day AND user_id = :user_id
                     """,
-                    {"weight": grams, "revision": revision, "day": day.isoformat()},
+                    {"weight": grams, "revision": revision, "day": day.isoformat(), "user_id": user_id},
                 )
             if cursor.rowcount != 1:
                 raise HTTPException(409, "Запись изменилась или уже недоступна. Обновите дневник.")
-            log = await daily_log(db, day)
+            log = await daily_log(db, day, user_id)
             await db.commit()
             return log
 
     @app.patch("/api/entries/{revision}")
-    async def edit_entry(revision: str, portion: PortionInput) -> DailyLog:
-        return await change_entry(revision, portion.grams)
+    async def edit_entry(revision: str, portion: PortionInput, user: Account) -> DailyLog:
+        return await change_entry(revision, portion.grams, user.id)
 
     @app.delete("/api/entries/{revision}")
-    async def delete_entry(revision: str) -> DailyLog:
-        return await change_entry(revision, None)
+    async def delete_entry(revision: str, user: Account) -> DailyLog:
+        return await change_entry(revision, None, user.id)
 
     return app
 

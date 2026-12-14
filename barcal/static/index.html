@@ -3,17 +3,56 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/static/mark.svg">
   <title>BarCal</title>
-  <link rel="stylesheet" href="/static/style.css?v=0.3.0">
-  <script src="/static/app.js?v=0.3.0" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=0.4.0a1">
+  <script src="/static/app.js?v=0.4.0a1" defer></script>
 </head>
 <body>
-  <main>
-    <header>
+  <div class="welcome" id="welcome">
+    <div class="signin">
+      <img class="mark" src="/static/mark.svg" width="80" height="80" alt="">
       <h1>BarCal</h1>
-      <p>Дневник калорий и БЖУ</p>
+      <p class="subtitle">Личный дневник калорий и БЖУ</p>
+      <section class="glass" aria-label="Доступ к дневнику">
+        <div class="modes" role="group" aria-label="Режим">
+          <button type="button" aria-pressed="true" id="login">Вход</button>
+          <button type="button" aria-pressed="false" id="register">Регистрация</button>
+        </div>
+        <form id="auth" hidden>
+          <label for="username">Логин</label>
+          <div class="field">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg>
+            <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"
+                   required pattern="[a-zA-Z0-9._\-]{3,32}" maxlength="32" placeholder="Введите логин" aria-describedby="login-hint">
+          </div>
+          <small id="login-hint" hidden>3–32 символа. Латиница, цифры, точка, дефис или подчёркивание.</small>
+          <label for="password">Пароль</label>
+          <div class="field">
+            <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            <input id="password" name="password" type="password" required minlength="10" maxlength="128"
+                   autocomplete="current-password" placeholder="Введите пароль">
+            <button type="button" id="reveal" aria-label="Показать пароль" aria-pressed="false">
+              <svg viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>
+            </button>
+          </div>
+          <button id="submit-auth" type="submit">Войти</button>
+        </form>
+        <p id="auth-status" role="status">Проверяем сеанс…</p>
+        <noscript>Включите JavaScript для работы с дневником.</noscript>
+      </section>
+      <p class="server" hidden></p>
+    </div>
+  </div>
+  <main hidden>
+    <header class="account">
+      <img src="/static/mark.svg" width="46" height="46" alt="">
+      <div>
+        <h1>BarCal</h1>
+        <p id="name"></p>
+      </div>
+      <button id="logout" type="button" class="secondary">Выйти</button>
     </header>
-
     <section aria-labelledby="daily-heading">
       <div class="section-title">
         <h2 id="daily-heading">Сегодня</h2>
@@ -91,7 +130,7 @@
       </form>
     </dialog>
 
-    <footer>Данные о продуктах предоставлены <a href="https://world.openfoodfacts.org/">Open Food Facts</a>.</footer>
+    <footer><p class="server" hidden></p>Данные о продуктах предоставлены <a href="https://world.openfoodfacts.org/">Open Food Facts</a>.</footer>
   </main>
 </body>
 </html>

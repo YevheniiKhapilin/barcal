@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, timedelta
 from io import BytesIO
 
@@ -10,6 +11,7 @@ from PIL import Image
 
 from barcal import __version__
 from barcal.barcodes import decode_barcode
+from barcal.legacy import transfer
 from barcal.main import create_app
 from barcal.products import NutritionPer100g
 
@@ -21,6 +23,19 @@ NUTRIMENTS = {
     "carbohydrates_100g": 52,
 }
 PORTION = {"kcal": 125, "protein": 2, "fat": 7.5, "carbs": 13}
+
+
+@contextmanager
+def signed_in(app, *, returning=False):
+    with TestClient(app) as client:
+        route = "login" if returning else "register"
+        result = client.post(
+            "/api/auth/" + route, headers={"X-BarCal": "login"},
+            json={"username": "tester", "password": "test-password"},
+        )
+        result.raise_for_status()
+        client.headers["X-BarCal"] = result.json()["csrf"]
+        yield client
 
 
 def image_bytes(image, encoding="PNG", **kwargs):
@@ -76,7 +91,7 @@ def test_scan_save_and_reopen(tmp_path, photo):
 
     db_path = tmp_path / "barcal.sqlite3"
     app = create_app(db_path, off_transport=httpx.MockTransport(lookup))
-    with TestClient(app) as client:
+    with signed_in(app) as client:
         assert "Фото штрихкода" in client.get("/").text
         assert client.get("/static/app.js").status_code == 200
         today = client.get("/api/today").json()
@@ -104,14 +119,14 @@ def test_scan_save_and_reopen(tmp_path, photo):
         assert saved["totals"] == {key: value * 3 for key, value in PORTION.items()}
         assert [entry["grams"] for entry in saved["entries"]] == [50, 25]
 
-    with TestClient(create_app(db_path)) as client:
+    with signed_in(create_app(db_path), returning=True) as client:
         assert client.get("/api/today").json() == saved
 
 
 def test_today_includes_only_legacy_rows_for_current_day(tmp_path):
     db_path = tmp_path / "legacy.sqlite3"
     app = create_app(db_path)
-    with TestClient(app) as client:
+    with signed_in(app) as client:
         day = date.fromisoformat(client.get("/api/today").json()["day"])
         with sqlite3.connect(db_path) as db:
             db.executemany(
@@ -124,6 +139,8 @@ def test_today_includes_only_legacy_rows_for_current_day(tmp_path):
                     (day.isoformat(), BARCODE, "Сегодня", 25, 125, 2, 7.5, 13),
                 ],
             )
+        assert client.get("/api/today").json()["entries"] == []
+        assert transfer(db_path, "tester", apply=True) == 2
         log = client.get("/api/today").json()
         assert log["totals"] == PORTION
         assert len(log["entries"]) == 1
@@ -145,7 +162,7 @@ def test_bad_photo(tmp_path, monkeypatch, content, limit, status, message):
 
     monkeypatch.setattr("barcal.main.MAX_UPLOAD_BYTES", limit)
     app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(unexpected_lookup))
-    with TestClient(app) as client:
+    with signed_in(app) as client:
         response = client.post("/api/scan", content=content)
     assert response.status_code == status
     assert message in response.json()["detail"]
@@ -168,7 +185,7 @@ def test_image_pixel_limit(monkeypatch, photo):
 ])
 def test_lookup_errors(tmp_path, photo, off_response, status, message):
     app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(lambda _: off_response))
-    with TestClient(app) as client:
+    with signed_in(app) as client:
         response = client.post("/api/scan", content=photo)
     assert response.status_code == status
     assert message in response.json()["detail"]
@@ -179,7 +196,7 @@ def test_lookup_timeout(tmp_path, photo):
         raise httpx.ReadTimeout("test timeout", request=request)
 
     app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(timeout))
-    with TestClient(app) as client:
+    with signed_in(app) as client:
         response = client.post("/api/scan", content=photo)
     assert response.status_code == 503
 
@@ -189,7 +206,7 @@ def test_kilojoules_fallback(tmp_path, photo):
     del nutriments["energy-kcal_100g"]
     nutriments["energy-kj_100g"] = 418.4
     transport = httpx.MockTransport(lambda _: product_response(nutriments))
-    with TestClient(create_app(tmp_path / "test.sqlite3", off_transport=transport)) as client:
+    with signed_in(create_app(tmp_path / "test.sqlite3", off_transport=transport)) as client:
         response = client.post("/api/scan", content=photo)
     assert response.status_code == 200
     assert response.json()["per_100g"]["kcal"] == pytest.approx(100)
@@ -206,7 +223,9 @@ def test_edit_and_delete_legacy_portion(tmp_path):
         """)
         db.execute("INSERT INTO entries VALUES (1, date('now'), ?, 'Паста', 25, 125, 2, 7.5, 13)", (BARCODE,))
 
-    with TestClient(create_app(path, timezone="UTC")) as client:
+    with signed_in(create_app(path, timezone="UTC")) as client:
+        assert client.get("/api/today").json()["entries"] == []
+        assert transfer(path, "tester", apply=True) == 1
         entry = client.get("/api/today").json()["entries"][0]
         url = "/api/entries/" + entry["revision"]
         for weight in (0, -1, 10001):
@@ -218,7 +237,7 @@ def test_edit_and_delete_legacy_portion(tmp_path):
         assert client.delete(url).status_code == 409
         assert client.patch(url, json={"grams": 40}).status_code == 409
 
-    with TestClient(create_app(path, timezone="UTC")) as client:
+    with signed_in(create_app(path, timezone="UTC"), returning=True) as client:
         assert client.get("/api/today").json() == result
         url = "/api/entries/" + updated["revision"]
         deleted = client.delete(url).json()
