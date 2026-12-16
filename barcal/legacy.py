@@ -12,7 +12,8 @@ def transfer(path: Path, username: str, apply: bool = False) -> int:
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
     try:
         with db:
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
             row = db.execute("SELECT id FROM users WHERE username = ?", (username.lower(),)).fetchone()
             if not row:
                 raise ValueError("Нет такого пользователя. Проверьте логин.")

@@ -2,31 +2,25 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date, datetime
-from math import fsum
 from pathlib import Path
-from typing import Annotated
 from zoneinfo import ZoneInfo
 
-import aiosqlite
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, accounts, goals
+from . import __version__, accounts, diary_api
 from .accounts import Account
 from .barcodes import MAX_UPLOAD_BYTES, PhotoError, decode_barcode
-from .goals import Goal, GoalInput
+from .database import initialize
 from .products import (
     OFF_BASE_URL,
     OFF_USER_AGENT,
     IncompleteNutrition,
-    Nutrition,
     Product,
     SourceUnavailable,
     UnknownProduct,
@@ -35,42 +29,6 @@ from .products import (
 from .server import public_url
 
 STATIC = Path(__file__).with_name("static")
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS entries (
-    id INTEGER PRIMARY KEY,
-    day TEXT NOT NULL,
-    barcode TEXT NOT NULL,
-    name TEXT NOT NULL,
-    grams REAL NOT NULL,
-    kcal REAL NOT NULL,
-    protein REAL NOT NULL,
-    fat REAL NOT NULL,
-    carbs REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS entries_day ON entries (day);
-"""
-
-
-class PortionInput(BaseModel):
-    grams: Annotated[FiniteFloat, Field(ge=0.1, le=10000)]
-
-
-class EntryInput(PortionInput):
-    product: Product
-
-
-class DailyEntry(BaseModel):
-    revision: str
-    name: str
-    grams: float
-    portion: Nutrition
-
-
-class DailyLog(BaseModel):
-    day: date
-    totals: Nutrition
-    goal: Goal | None
-    entries: list[DailyEntry]
 
 
 def create_app(
@@ -86,27 +44,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.hash_slots = asyncio.Semaphore(2)
-        database.parent.mkdir(parents=True, exist_ok=True)
-        async with aiosqlite.connect(database) as db:
-            await db.executescript(accounts.SCHEMA + goals.SCHEMA + SCHEMA)
-            await db.execute("BEGIN IMMEDIATE")
-            async with db.execute("PRAGMA table_info(entries)") as cursor:
-                columns = {row[1] for row in await cursor.fetchall()}
-            if "user_id" not in columns:
-                await db.execute("ALTER TABLE entries ADD COLUMN user_id INTEGER REFERENCES users(id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS entries_user_day ON entries(user_id, day)")
-            if "revision" not in columns:
-                await db.execute("ALTER TABLE entries ADD COLUMN revision TEXT")
-            await db.execute("UPDATE entries SET revision = hex(randomblob(16)) WHERE revision IS NULL")
-            await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS entries_revision ON entries(revision)")
-            await db.execute("""
-                CREATE TRIGGER IF NOT EXISTS assign_revision AFTER INSERT ON entries
-                WHEN NEW.revision IS NULL
-                BEGIN
-                    UPDATE entries SET revision = hex(randomblob(16)) WHERE id = NEW.id;
-                END;
-            """)
-            await db.commit()
+        await initialize(database)
         async with httpx.AsyncClient(
             base_url=OFF_BASE_URL,
             headers={"User-Agent": os.getenv("BARCAL_USER_AGENT", OFF_USER_AGENT)},
@@ -119,7 +57,9 @@ def create_app(
     app = FastAPI(title="BarCal", version=__version__, lifespan=lifespan)
     app.state.database = database
     app.state.secure = bool(origin)
+    app.state.timezone = local_zone
     app.include_router(accounts.router)
+    app.include_router(diary_api.router)
 
     @app.middleware("http")
     async def privacy(request: Request, call_next):
@@ -178,113 +118,6 @@ def create_app(
             raise HTTPException(422, "В Open Food Facts нет полного набора калорий и БЖУ на 100 г.") from exc
         except SourceUnavailable as exc:
             raise HTTPException(503, "Open Food Facts сейчас недоступен. Попробуйте позже.") from exc
-
-    async def daily_log(db: aiosqlite.Connection, day: date, user_id: int) -> DailyLog:
-        async with db.execute(
-            """
-            SELECT revision, name, grams, kcal, protein, fat, carbs
-            FROM entries WHERE day = ? AND user_id = ? ORDER BY id DESC
-            """,
-            (day.isoformat(), user_id),
-        ) as cursor:
-            rows = await cursor.fetchall()
-        entries = [
-            DailyEntry(
-                revision=revision,
-                name=name,
-                grams=grams,
-                portion=Nutrition(kcal=kcal, protein=protein, fat=fat, carbs=carbs),
-            )
-            for revision, name, grams, kcal, protein, fat, carbs in rows
-        ]
-        totals = Nutrition(**{
-            key: fsum(getattr(entry.portion, key) for entry in entries)
-            for key in Nutrition.model_fields
-        })
-        goal = await goals.read_goal(db, user_id, day)
-        return DailyLog(day=day, totals=totals, entries=entries, goal=goal)
-
-    @app.post("/api/goals/preview")
-    async def preview_goal(data: GoalInput, user: Account) -> Goal:
-        return goals.calculate(data)
-
-    async def save_goal(user_id: int, goal: Goal | None) -> DailyLog:
-        day = datetime.now(local_zone).date()
-        async with aiosqlite.connect(database) as db:
-            await goals.write_goal(db, user_id, day, goal)
-            log = await daily_log(db, day, user_id)
-            await db.commit()
-            return log
-
-    @app.put("/api/goals")
-    async def set_goal(data: GoalInput, user: Account) -> DailyLog:
-        return await save_goal(user.id, goals.calculate(data))
-
-    @app.delete("/api/goals")
-    async def disable_goal(user: Account) -> DailyLog:
-        return await save_goal(user.id, None)
-
-    @app.get("/api/today")
-    async def today(user: Account) -> DailyLog:
-        day = datetime.now(local_zone).date()
-        async with aiosqlite.connect(database) as db:
-            return await daily_log(db, day, user.id)
-
-    @app.post("/api/entries", status_code=201)
-    async def add_entry(entry: EntryInput, user: Account) -> DailyLog:
-        day = datetime.now(local_zone).date()
-        product = entry.product
-        portion = product.per_100g.for_portion(entry.grams)
-        async with aiosqlite.connect(database) as db:
-            await db.execute(
-                """
-                INSERT INTO entries (day, barcode, name, grams, kcal, protein, fat, carbs, user_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    day.isoformat(), product.barcode, product.name, entry.grams,
-                    portion.kcal, portion.protein, portion.fat, portion.carbs, user.id,
-                ),
-            )
-            log = await daily_log(db, day, user.id)
-            await db.commit()
-        return log
-
-    async def change_entry(revision: str, grams: float | None, user_id: int) -> DailyLog:
-        day = datetime.now(local_zone).date()
-        async with aiosqlite.connect(database) as db:
-            if grams is None:
-                cursor = await db.execute(
-                    "DELETE FROM entries WHERE revision = ? AND day = ? AND user_id = ?",
-                    (revision, day.isoformat(), user_id),
-                )
-            else:
-                # SQLite evaluates every expression using the original row.
-                cursor = await db.execute(
-                    """
-                    UPDATE entries SET
-                        kcal = kcal * :weight / grams,
-                        protein = protein * :weight / grams,
-                        fat = fat * :weight / grams,
-                        carbs = carbs * :weight / grams,
-                        grams = :weight, revision = hex(randomblob(16))
-                    WHERE revision = :revision AND day = :day AND user_id = :user_id
-                    """,
-                    {"weight": grams, "revision": revision, "day": day.isoformat(), "user_id": user_id},
-                )
-            if cursor.rowcount != 1:
-                raise HTTPException(409, "Запись изменилась или уже недоступна. Обновите дневник.")
-            log = await daily_log(db, day, user_id)
-            await db.commit()
-            return log
-
-    @app.patch("/api/entries/{revision}")
-    async def edit_entry(revision: str, portion: PortionInput, user: Account) -> DailyLog:
-        return await change_entry(revision, portion.grams, user.id)
-
-    @app.delete("/api/entries/{revision}")
-    async def delete_entry(revision: str, user: Account) -> DailyLog:
-        return await change_entry(revision, None, user.id)
 
     return app
 

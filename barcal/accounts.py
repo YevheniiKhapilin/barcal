@@ -8,26 +8,11 @@ import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from .database import connect, transaction
+
 router = APIRouter(prefix="/api/auth")
 COOKIE = "barcal_session"
 LIFETIME = 30 * 24 * 3600
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE,
-    salt BLOB NOT NULL,
-    password_hash BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-    digest TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    expires INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS login_attempts (
-    host TEXT NOT NULL,
-    created INTEGER NOT NULL
-);
-"""
 
 
 class Credentials(BaseModel):
@@ -64,7 +49,7 @@ async def current_user(request: Request) -> User:
     token = request.cookies.get(COOKIE, "")
     if not token:
         raise HTTPException(401, "Войдите в дневник.")
-    async with aiosqlite.connect(request.app.state.database) as db:
+    async with connect(request.app.state.database) as db:
         async with db.execute("""
             SELECT users.id, username FROM sessions JOIN users ON users.id = user_id
             WHERE digest = ? AND expires > ?
@@ -88,28 +73,33 @@ async def limit_attempts(request: Request) -> None:
         raise HTTPException(403, "Откройте форму входа в BarCal.")
     host = request.client.host if request.client else "local"
     now = int(time.time())
-    async with aiosqlite.connect(request.app.state.database) as db:
+    async with transaction(request.app.state.database, write=True) as db:
         await db.execute("DELETE FROM login_attempts WHERE created <= ?", (now - 60,))
         async with db.execute("SELECT COUNT(*) FROM login_attempts WHERE host = ?", (host,)) as cursor:
             if (await cursor.fetchone())[0] >= 12:
                 raise HTTPException(429, "Слишком много попыток. Подождите минуту.")
         await db.execute("INSERT INTO login_attempts VALUES (?, ?)", (host, now))
-        await db.commit()
 
 
 async def sign_in(request: Request, response: Response, credentials: Credentials, register: bool) -> dict:
     await limit_attempts(request)
     username = credentials.username
-    async with aiosqlite.connect(request.app.state.database) as db:
-        async with db.execute(
-            "SELECT id, salt, password_hash FROM users WHERE username = ?", (username,)
-        ) as cursor:
-            row = await cursor.fetchone()
+    database = request.app.state.database
+    row = None
+    if not register:
+        async with connect(database) as db:
+            async with db.execute(
+                "SELECT id, salt, password_hash FROM users WHERE username = ?", (username,)
+            ) as cursor:
+                row = await cursor.fetchone()
 
-        salt = row[1] if row and not register else secrets.token_bytes(16)
-        async with request.app.state.hash_slots:
-            hashed = await asyncio.to_thread(password_hash, credentials.password, salt)
+    salt = row[1] if row else secrets.token_bytes(16)
+    async with request.app.state.hash_slots:
+        hashed = await asyncio.to_thread(password_hash, credentials.password, salt)
+    if not register and (not row or not secrets.compare_digest(row[2], hashed)):
+        raise HTTPException(401, "Неверный логин или пароль.")
 
+    async with transaction(database, write=True) as db:
         if register:
             try:
                 result = await db.execute(
@@ -120,8 +110,6 @@ async def sign_in(request: Request, response: Response, credentials: Credentials
                 raise HTTPException(409, "Этот логин уже занят.") from exc
             user_id = result.lastrowid
         else:
-            if not row or not secrets.compare_digest(row[2], hashed):
-                raise HTTPException(401, "Неверный логин или пароль.")
             user_id = row[0]
 
         now = int(time.time())
@@ -132,7 +120,6 @@ async def sign_in(request: Request, response: Response, credentials: Credentials
             "INSERT INTO sessions (digest, user_id, expires) VALUES (?, ?, ?)",
             (digest(token), user_id, now + LIFETIME),
         )
-        await db.commit()
 
     response.set_cookie(COOKIE, token, max_age=LIFETIME, httponly=True, samesite="strict",
                         secure=request.url.scheme == "https" or request.app.state.secure)
@@ -156,8 +143,7 @@ async def session(request: Request, user: Account) -> dict:
 
 @router.post("/logout")
 async def logout(request: Request, response: Response, user: Account) -> dict:
-    async with aiosqlite.connect(request.app.state.database) as db:
+    async with transaction(request.app.state.database, write=True) as db:
         await db.execute("DELETE FROM sessions WHERE digest = ?", (digest(request.cookies[COOKIE]),))
-        await db.commit()
     response.delete_cookie(COOKIE, httponly=True, samesite="strict")
     return {"ok": True}

@@ -103,3 +103,28 @@ def test_legacy_requires_local_transfer(tmp_path):
         assert transfer(path, "Owner", apply=True) == 1
         assert transfer(path, "first", apply=True) == 0
         assert [x["name"] for x in client.get("/api/today").json()["entries"]] == ["Старая запись"]
+
+
+def test_midnight_in_diary_timezone(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    class Clock:
+        instant = datetime(2026, 6, 1, 21, 59, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, zone):
+            return cls.instant.astimezone(zone)
+
+    monkeypatch.setattr("barcal.diary_api.datetime", Clock)
+    with TestClient(create_app(tmp_path / "test.db", timezone="Europe/Berlin")) as client:
+        register(client, "tester")
+        first = client.post("/api/entries", json=ENTRY).json()
+        assert first["day"] == "2026-06-01"
+        revision = first["entries"][0]["revision"]
+
+        Clock.instant = Clock.instant.replace(hour=22, minute=0)
+        today = client.get("/api/today").json()
+        assert today["day"] == "2026-06-02"
+        assert today["entries"] == []
+        assert client.patch(f"/api/entries/{revision}", json={"grams": 50}).status_code == 409
+        assert client.delete(f"/api/entries/{revision}").status_code == 409

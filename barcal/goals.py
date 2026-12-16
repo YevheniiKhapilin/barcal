@@ -1,20 +1,6 @@
-from datetime import date
 from typing import Annotated, Literal
 
-import aiosqlite
-from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS goals (
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    start_day TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    objective TEXT,
-    kcal INTEGER, protein REAL, fat REAL, carbs REAL,
-    PRIMARY KEY (user_id, start_day)
-);
-"""
 
 # Health Canada, adult EER coefficients: intercept, age, height, weight.
 EQUATIONS = {
@@ -66,18 +52,22 @@ class Goal(Targets):
     objective: Objective | None = None
 
 
+class GoalError(ValueError):
+    pass
+
+
 def calculate(data: ManualGoal | AutoGoal) -> Goal:
     if isinstance(data, ManualGoal):
         return Goal(**data.model_dump())
 
     if data.objective == "lose" and data.weight_kg / (data.height_cm / 100) ** 2 < 18.5:
-        raise HTTPException(422, "При ИМТ ниже 18,5 снижение веса не рассчитывается.")
+        raise GoalError("При ИМТ ниже 18,5 снижение веса не рассчитывается.")
     base, age, height, weight = EQUATIONS[data.sex][data.activity]
     maintenance = base + age * data.age + height * data.height_cm + weight * data.weight_kg
     adjustment = min(300, maintenance * 0.1)
     kcal = round(maintenance + adjustment * {"lose": -1, "maintain": 0, "gain": 1}[data.objective])
     if not 1200 <= kcal <= 6500:
-        raise HTTPException(422, "Оценка вне диапазона калькулятора. Уточните цель со специалистом.")
+        raise GoalError("Оценка вне диапазона калькулятора. Уточните цель со специалистом.")
 
     return Goal(
         mode="auto", objective=data.objective, kcal=kcal,
@@ -85,27 +75,3 @@ def calculate(data: ManualGoal | AutoGoal) -> Goal:
         fat=round(kcal * 0.30 / 9, 1),
         carbs=round(kcal * 0.50 / 4, 1),
     )
-
-
-async def read_goal(db: aiosqlite.Connection, user_id: int, day: date) -> Goal | None:
-    async with db.execute("""
-        SELECT mode, objective, kcal, protein, fat, carbs FROM goals
-        WHERE user_id = ? AND start_day <= ? ORDER BY start_day DESC LIMIT 1
-    """, (user_id, day.isoformat())) as cursor:
-        row = await cursor.fetchone()
-    if not row or row[0] == "off":
-        return None
-    return Goal(mode=row[0], objective=row[1], kcal=row[2], protein=row[3], fat=row[4], carbs=row[5])
-
-
-async def write_goal(db: aiosqlite.Connection, user_id: int, day: date, goal: Goal | None):
-    values = (goal.mode, goal.objective, goal.kcal, goal.protein, goal.fat, goal.carbs) if goal else (
-        "off", None, None, None, None, None
-    )
-    await db.execute("""
-        INSERT INTO goals (user_id, start_day, mode, objective, kcal, protein, fat, carbs)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id, start_day) DO UPDATE SET
-            mode=excluded.mode, objective=excluded.objective, kcal=excluded.kcal,
-            protein=excluded.protein, fat=excluded.fat, carbs=excluded.carbs
-    """, (user_id, day.isoformat(), *values))
