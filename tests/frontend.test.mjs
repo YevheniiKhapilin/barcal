@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { createClient, request } from "../barcal/static/api.js";
 import { goalProgress, portion } from "../barcal/static/nutrition.js";
+import { formatMacros } from "../barcal/static/ui.js";
 
 function setup() {
   const calls = [];
@@ -97,4 +98,21 @@ test("percent and balance agree at the displayed precision", () => {
   assert.deepEqual(goalProgress(1999.94, 2000), { percent: 99, left: 0.1 });
   assert.deepEqual(goalProgress(1999.99, 2000), { percent: 100, left: 0 });
   assert.deepEqual(goalProgress(2200, 2000), { percent: 110, left: -200 });
+});
+
+test("do not blame the network when a successful response contains HTML", async () => {
+  await assert.rejects(request("/api/today", {}, () => new Response("<html>login</html>")),
+    /формат ответа/);
+});
+
+test("report a timeout separately from a lost connection", async () => {
+  const timeout = () => { throw new DOMException("timeout", "TimeoutError"); };
+  await assert.rejects(request("/api/today", {}, timeout), /не ответил вовремя/);
+});
+
+test("keep each nutrient and its unit together on narrow screens", () => {
+  const values = { protein: 9, fat: 4.5, carbs: 19.5 };
+  assert.deepEqual(formatMacros(values).split(" · "), [
+    "Б\u00a09\u00a0г", "Ж\u00a04,5\u00a0г", "У\u00a019,5\u00a0г",
+  ]);
 });

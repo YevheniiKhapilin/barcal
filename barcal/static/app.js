@@ -2,7 +2,7 @@ import { request } from "./api.js";
 import { setupAuth } from "./auth.js";
 import { renderGoals, setupGoals } from "./goals.js";
 import { setupScanner } from "./scanner.js";
-import { api, number, setStatus } from "./ui.js";
+import { api, formatMacros, number, setStatus } from "./ui.js";
 
 const dailyEntries = document.querySelector("#daily-entries");
 const entriesEmpty = document.querySelector("#entries-empty");
@@ -23,13 +23,11 @@ function renderEntries(entries) {
     const title = document.createElement("strong");
     title.textContent = name;
     const details = document.createElement("small");
-    details.textContent = [
-      number.format(grams) + " г",
-      number.format(portion.kcal) + " ккал",
-      "Б " + number.format(portion.protein) + " г",
-      "Ж " + number.format(portion.fat) + " г",
-      "У " + number.format(portion.carbs) + " г",
-    ].join(" · ");
+    const weight = document.createElement("span");
+    weight.textContent = number.format(grams) + "\u00a0г · " + number.format(portion.kcal) + "\u00a0ккал";
+    const macros = document.createElement("span");
+    macros.textContent = formatMacros(portion);
+    details.append(weight, macros);
     const edit = document.createElement("button");
     edit.type = "button";
     edit.disabled = api.busy;
@@ -108,13 +106,18 @@ document.querySelector("#remove").addEventListener("click", () => {
 });
 document.querySelector("#refresh").addEventListener("click", refreshDay);
 
-request("/api/server").then((server) => {
-  for (const label of document.querySelectorAll(".server")) {
-    label.textContent = server.public_url ? "Адрес сервера · " + server.public_url : "Локальный режим · VPS не подключён";
-    label.hidden = false;
+async function showServer() {
+  const label = document.querySelector("#server");
+  try {
+    const server = await request("/api/server");
+    label.textContent = server.public_url || "Локальный режим";
+  } catch (error) {
+    label.textContent = "Не удалось проверить адрес сервера.";
+    console.warn(error.message);
   }
-}).catch(() => {});
+}
 
+showServer();
 setupGoals(renderDay);
 setupScanner(renderDay);
 setupAuth(refreshDay);

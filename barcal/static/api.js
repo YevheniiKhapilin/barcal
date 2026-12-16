@@ -5,25 +5,29 @@ export async function request(url, { method = "GET", json, body, csrf } = {}, se
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(json);
   }
+  const signal = AbortSignal.timeout(30000);
   let response, data;
   try {
-    response = await send(url, {
-      method, headers, body, cache: "no-store", signal: AbortSignal.timeout(30000),
-    });
+    response = await send(url, { method, headers, body, cache: "no-store", signal });
     data = await response.json();
   } catch (error) {
-    if (response && !response.ok) {
-      data = null;
-    } else {
-      const problem = error.name === "TimeoutError" ? "Сервер не ответил вовремя." : "Связь с BarCal потеряна.";
-      throw new Error(problem + " Проверьте подключение.");
+    if (signal.aborted || error.name === "TimeoutError") {
+      throw new Error("Сервер не ответил вовремя. Попробуйте позже.");
     }
+    if (error instanceof TypeError) {
+      throw new Error("Нет связи с BarCal. Проверьте подключение.");
+    }
+    if (!response || !(error instanceof SyntaxError)) throw error;
   }
-  if (!response.ok || !data) {
-    const message = response.status >= 500 ? "Сервер временно недоступен." : "Проверьте данные и повторите.";
-    const error = new Error(typeof data?.detail === "string" ? data.detail : message);
+
+  if (!response.ok) {
+    const fallback = response.status >= 500 ? "Сервер временно недоступен." : "Проверьте введённые данные.";
+    const error = new Error(typeof data?.detail === "string" ? data.detail : fallback);
     error.status = response.status;
     throw error;
+  }
+  if (!data || typeof data !== "object") {
+    throw new Error("Неожиданный формат ответа BarCal. Обновите страницу.");
   }
   return data;
 }

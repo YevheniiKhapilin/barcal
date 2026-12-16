@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#faf9fc">
+  <meta name="theme-color" content="#f5f5f8">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="BarCal">
@@ -51,7 +51,7 @@
     <div class="signin">
       <img class="mark" src="/static/mark.svg" width="80" height="80" alt="">
       <h1>BarCal</h1>
-      <p class="subtitle">Личный дневник калорий и БЖУ</p>
+      <p class="subtitle">Калории и БЖУ по фото штрихкода</p>
       <section class="glass" aria-label="Доступ к дневнику">
         <div class="modes" role="group" aria-label="Режим">
           <button type="button" aria-pressed="true" id="login">Вход</button>
@@ -79,7 +79,6 @@
         <p id="auth-status" role="status">Проверяем сеанс…</p>
         <noscript>Включите JavaScript для работы с дневником.</noscript>
       </section>
-      <p class="server" hidden></p>
     </div>
   </div>
   <main hidden>
@@ -91,14 +90,14 @@
       </div>
       <button id="logout" type="button" class="secondary">Выйти</button>
     </header>
-    <section aria-labelledby="daily-heading">
+    <section class="today" aria-labelledby="daily-heading">
       <div class="section-title">
         <h2 id="daily-heading">Сегодня</h2>
         <time id="day"></time>
       </div>
       <div class="summary">
-        <div class="rings" aria-hidden="true">
-          <svg viewBox="0 0 180 180" fill="none" stroke-width="11">
+        <div class="rings" role="img" hidden>
+          <svg aria-hidden="true" viewBox="0 0 180 180" fill="none" stroke-width="11">
             <g transform="rotate(-90 90 90)" stroke="currentColor">
               <g class="kcal"><circle cx="90" cy="90" r="83"/><circle cx="90" cy="90" r="83" pathLength="100" data-ring="kcal"/></g>
               <g class="protein"><circle cx="90" cy="90" r="69"/><circle cx="90" cy="90" r="69" pathLength="100" data-ring="protein"/></g>
@@ -106,12 +105,7 @@
               <g class="carbs"><circle cx="90" cy="90" r="41"/><circle cx="90" cy="90" r="41" pathLength="100" data-ring="carbs"/></g>
             </g>
           </svg>
-          <div class="ring-center">
-            <svg viewBox="0 0 24 24" fill="currentColor" class="kcal">
-              <path d="M12 1C13 6 6 8 8 13c-2-1-2-3-2-4C-1 18 10 26 17 21c7-5 3-14-5-20Zm0 20c-4-1-3-5-.2-8 0 2 3 3 3 5.2 0 1.6-1.3 2.8-2.8 2.8Z"/>
-            </svg>
-            <strong id="percent"></strong>
-          </div>
+          <strong id="percent"></strong>
         </div>
         <dl id="daily" aria-live="polite">
           <div class="kcal"><dt>Калории</dt><dd data-value="kcal">—</dd></div>
@@ -128,13 +122,12 @@
     </section>
 
     <section aria-labelledby="scan-heading">
-      <h2 id="scan-heading">Добавить продукт</h2>
+      <h2 id="scan-heading"><label for="photo">Фото штрихкода</label></h2>
       <form id="scan">
-        <label for="photo">Фото штрихкода</label>
         <input id="photo" type="file"
                accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
                aria-describedby="photo-hint" required>
-        <small id="photo-hint">JPEG, PNG, WebP или HEIC до 16 МБ.</small>
+        <small id="photo-hint">До 16 МБ · JPEG, PNG, WebP, HEIC или HEIF</small>
         <button type="submit">Найти продукт</button>
       </form>
 
@@ -166,13 +159,13 @@
       <p id="status" role="status" aria-live="polite" hidden></p>
     </section>
 
-    <section aria-labelledby="entries-heading">
+    <section class="entries" aria-labelledby="entries-heading">
       <div class="section-title">
-        <h2 id="entries-heading">Записи за сегодня</h2>
+        <h2 id="entries-heading">Порции за сегодня</h2>
         <button id="refresh" class="secondary" type="button">Обновить</button>
       </div>
       <p id="log-status" role="status" hidden></p>
-      <p id="entries-empty" hidden>Пока нет записей.</p>
+      <p id="entries-empty" hidden>Сегодня вы ещё не добавляли продукты.</p>
       <ul id="daily-entries" aria-live="polite"></ul>
     </section>
 
@@ -261,7 +254,10 @@
       </form>
     </dialog>
 
-    <footer><p class="server" hidden></p>Данные о продуктах предоставлены <a href="https://world.openfoodfacts.org/">Open Food Facts</a>.</footer>
+    <footer>
+      <span>Данные из <a href="https://world.openfoodfacts.org/">Open Food Facts</a></span>
+      <span id="server"></span>
+    </footer>
   </main>
 </body>
 </html>

@@ -77,7 +77,8 @@ export function setupScanner(renderDay) {
       scanForm.reset();
       setStatus(statusLine, "Порция добавлена в дневник.");
     } catch (error) {
-      const hint = error.status ? "" : " Обновите дневник перед повторной отправкой.";
+      const uncertain = !error.status || error.status >= 500;
+      const hint = uncertain ? " Проверьте записи перед повторной отправкой." : "";
       setStatus(statusLine, error.message + hint, true);
     }
   });

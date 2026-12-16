@@ -1,4 +1,4 @@
-const cacheName = "barcal-offline-v1";
+const cacheName = "barcal-offline-v2";
 const fallback = "/static/offline.html";
 
 self.addEventListener("install", (event) => {

@@ -1,5 +1,5 @@
 import { goalProgress } from "./nutrition.js";
-import { api, number, setStatus } from "./ui.js";
+import { api, formatMacros, number, setStatus } from "./ui.js";
 
 const goalsDialog = document.querySelector("#goals");
 const goalForm = document.querySelector("#goal-form");
@@ -20,6 +20,8 @@ let preview;
 
 export function renderGoals(totals, goal) {
   currentGoal = goal;
+  const rings = document.querySelector(".rings");
+  rings.hidden = !goal;
   for (const key of metrics) {
     const cell = document.querySelector('#daily [data-value="' + key + '"]');
     const ring = document.querySelector('[data-ring="' + key + '"]');
@@ -43,6 +45,8 @@ export function renderGoals(totals, goal) {
   }
   const { percent: progress, left } = goalProgress(totals.kcal, goal.kcal);
   percent.textContent = progress > 999 ? "999%+" : progress + "%";
+  percent.toggleAttribute("data-wide", progress >= 100);
+  rings.setAttribute("aria-label", percent.textContent + " от цели по калориям");
   const title = document.createElement("strong");
   title.textContent = left === 0 ? "Цель достигнута" :
     (left > 0 ? "Осталось " : "Сверх цели ") + goalNumber.format(Math.abs(left)) + " ккал";
@@ -150,9 +154,7 @@ export function setupGoals(renderDay) {
       if (calculate) {
         preview = result;
         document.querySelector("#preview-energy").textContent = number.format(result.kcal) + " ккал в день";
-        document.querySelector("#preview-macros").textContent =
-          "Б " + number.format(result.protein) + " г · Ж " + number.format(result.fat) +
-          " г · У " + number.format(result.carbs) + " г";
+        document.querySelector("#preview-macros").textContent = formatMacros(result);
         previewBox.hidden = false;
         submitGoal.textContent = "Сохранить цель";
         goalsDialog.scrollTop = goalsDialog.scrollHeight;
