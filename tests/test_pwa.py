@@ -14,10 +14,16 @@ def test_install_metadata_and_png_icons(tmp_path):
         assert 'rel="manifest" href="/manifest.webmanifest"' in page.text
         assert 'rel="apple-touch-icon" sizes="180x180" href="/static/icon-180.png"' in page.text
         assert "viewport-fit=cover" in page.text
-        for asset in ["pwa.js", "goals.js", "app.js", "style.css"]:
+        assert '<script type="module" src="/static/app.js' in page.text
+        for asset in ["pwa.js", "app.js", "style.css"]:
             url = f"/static/{asset}?v={__version__}"
             assert url in page.text
             assert client.get(url).status_code == 200
+
+        for module in ["api", "ui", "auth", "scanner", "nutrition", "goals"]:
+            response = client.get(f"/static/{module}.js")
+            assert response.status_code == 200
+            assert "javascript" in response.headers["content-type"]
 
         response = client.get("/manifest.webmanifest")
         assert response.headers["content-type"].startswith("application/manifest+json")

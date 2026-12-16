@@ -1,3 +1,6 @@
+import { goalProgress } from "./nutrition.js";
+import { api, number, setStatus } from "./ui.js";
+
 const goalsDialog = document.querySelector("#goals");
 const goalForm = document.querySelector("#goal-form");
 const manualFields = document.querySelector("#manual-fields");
@@ -15,7 +18,7 @@ const goalNumber = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
 let currentGoal;
 let preview;
 
-function renderGoals(totals, goal) {
+export function renderGoals(totals, goal) {
   currentGoal = goal;
   for (const key of metrics) {
     const cell = document.querySelector('#daily [data-value="' + key + '"]');
@@ -38,9 +41,8 @@ function renderGoals(totals, goal) {
     balance.textContent = "Цель не задана";
     return;
   }
-  const progress = Math.floor(totals.kcal / goal.kcal * 100);
+  const { percent: progress, left } = goalProgress(totals.kcal, goal.kcal);
   percent.textContent = progress > 999 ? "999%+" : progress + "%";
-  const left = goal.kcal - Math.round(totals.kcal * 10) / 10;
   const title = document.createElement("strong");
   title.textContent = left === 0 ? "Цель достигнута" :
     (left > 0 ? "Осталось " : "Сверх цели ") + goalNumber.format(Math.abs(left)) + " ккал";
@@ -100,7 +102,7 @@ document.querySelector("#adjust-goal").onclick = () => {
 };
 document.querySelector("#close-goals").onclick = () => goalsDialog.close();
 goalsDialog.addEventListener("cancel", (event) => {
-  if (busy) event.preventDefault();
+  if (api.busy) event.preventDefault();
 });
 goalsDialog.addEventListener("close", () => {
   goalForm.reset();
@@ -120,49 +122,6 @@ function readGoal() {
   return data;
 }
 
-async function submitTargets(remove = false) {
-  if (busy) return;
-  const data = remove ? null : readGoal();
-  const calculate = data?.mode === "auto" && !preview;
-  const options = remove ? { method: "DELETE" } : {
-    method: calculate ? "POST" : "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  };
-  requestId++;
-  setBusy(true);
-  for (const select of goalForm.querySelectorAll("select")) select.disabled = true;
-  setStatus(goalError, "");
-  try {
-    const result = await api(calculate ? "/api/goals/preview" : "/api/goals", options);
-    if (calculate) {
-      preview = result;
-      document.querySelector("#preview-energy").textContent = number.format(result.kcal) + " ккал в день";
-      document.querySelector("#preview-macros").textContent =
-        "Б " + number.format(result.protein) + " г · Ж " + number.format(result.fat) +
-        " г · У " + number.format(result.carbs) + " г";
-      previewBox.hidden = false;
-      submitGoal.textContent = "Сохранить цель";
-      goalsDialog.scrollTop = goalsDialog.scrollHeight;
-    } else {
-      goalsDialog.close();
-      renderDay(result);
-      setStatus(logStatus, "");
-    }
-  } catch (error) {
-    setStatus(goalError, error.message, true);
-    goalsDialog.scrollTop = goalsDialog.scrollHeight;
-  } finally {
-    setBusy(false);
-    for (const select of goalForm.querySelectorAll("select")) select.disabled = false;
-  }
-}
-
-goalForm.onsubmit = (event) => {
-  event.preventDefault();
-  submitTargets();
-};
-
 function toggleConfirmation(show) {
   goalModes.hidden = goalForm.hidden = show;
   confirmDisable.hidden = !show;
@@ -177,4 +136,39 @@ document.querySelector("#keep-goal").onclick = () => {
   toggleConfirmation(false);
   disableGoal.focus();
 };
-document.querySelector("#remove-goal").onclick = () => submitTargets(true);
+
+export function setupGoals(renderDay) {
+  async function submitTargets(remove = false) {
+    if (api.busy) return;
+    const data = remove ? null : readGoal();
+    const calculate = data?.mode === "auto" && !preview;
+    setStatus(goalError, "");
+    try {
+      const result = await api.submit(calculate ? "/api/goals/preview" : "/api/goals",
+        remove ? { method: "DELETE" } : { method: calculate ? "POST" : "PUT", json: data });
+      if (!result) return;
+      if (calculate) {
+        preview = result;
+        document.querySelector("#preview-energy").textContent = number.format(result.kcal) + " ккал в день";
+        document.querySelector("#preview-macros").textContent =
+          "Б " + number.format(result.protein) + " г · Ж " + number.format(result.fat) +
+          " г · У " + number.format(result.carbs) + " г";
+        previewBox.hidden = false;
+        submitGoal.textContent = "Сохранить цель";
+        goalsDialog.scrollTop = goalsDialog.scrollHeight;
+      } else {
+        goalsDialog.close();
+        renderDay(result);
+      }
+    } catch (error) {
+      setStatus(goalError, error.message, true);
+      goalsDialog.scrollTop = goalsDialog.scrollHeight;
+    }
+  }
+
+  goalForm.onsubmit = (event) => {
+    event.preventDefault();
+    submitTargets();
+  };
+  document.querySelector("#remove-goal").onclick = () => submitTargets(true);
+}
