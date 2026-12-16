@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from email.utils import format_datetime
 from io import BytesIO
 
 import httpx
@@ -13,7 +14,7 @@ from barcal import __version__
 from barcal.barcodes import decode_barcode
 from barcal.legacy import transfer
 from barcal.main import create_app
-from barcal.products import NutritionPer100g
+from barcal.products import NutritionPer100g, retry_delay
 
 BARCODE = "3017620422003"
 NUTRIMENTS = {
@@ -160,7 +161,7 @@ def test_bad_photo(tmp_path, monkeypatch, content, limit, status, message):
     def unexpected_lookup(_):
         pytest.fail("A bad upload must not contact Open Food Facts")
 
-    monkeypatch.setattr("barcal.main.MAX_UPLOAD_BYTES", limit)
+    monkeypatch.setattr("barcal.scan_api.MAX_UPLOAD_BYTES", limit)
     app = create_app(tmp_path / "test.sqlite3", off_transport=httpx.MockTransport(unexpected_lookup))
     with signed_in(app) as client:
         response = client.post("/api/scan", content=content)
@@ -244,3 +245,119 @@ def test_edit_and_delete_legacy_portion(tmp_path):
         assert deleted["entries"] == []
         assert deleted["totals"] == dict.fromkeys(PORTION, 0)
         assert client.delete(url).status_code == 409
+
+
+def test_lookup_window_and_recovery(tmp_path, photo, monkeypatch):
+    from barcal import scan_api
+
+    now = 100.0
+    monkeypatch.setattr(scan_api, "monotonic", lambda: now)
+    calls = []
+
+    def lookup(request):
+        calls.append(request)
+        return product_response()
+
+    app = create_app(tmp_path / "test.db", off_transport=httpx.MockTransport(lookup))
+    with signed_in(app) as client:
+        assert client.post("/api/scan", content=b"bad").status_code == 422
+        for _ in range(15):
+            assert client.post("/api/scan", content=photo).status_code == 200
+        now += 59.5
+        blocked = client.post("/api/scan", content=photo)
+        assert blocked.status_code == 429
+        assert blocked.headers["retry-after"] == "1"
+        assert len(calls) == 15
+        now += 0.5
+        assert client.post("/api/scan", content=photo).status_code == 200
+        assert len(calls) == 16
+
+
+def test_source_requests_pause(tmp_path, photo, monkeypatch):
+    from barcal import scan_api
+
+    now = 10.0
+    monkeypatch.setattr(scan_api, "monotonic", lambda: now)
+    replies = iter([httpx.Response(429, headers={"Retry-After": "75"}), product_response()])
+    app = create_app(tmp_path / "test.db", off_transport=httpx.MockTransport(lambda _: next(replies)))
+    with signed_in(app) as client:
+        first = client.post("/api/scan", content=photo)
+        assert first.status_code == 503
+        assert first.headers["retry-after"] == "75"
+        now += 60
+        blocked = client.post("/api/scan", content=photo)
+        assert blocked.status_code == 429
+        assert blocked.headers["retry-after"] == "15"
+        now += 15
+        assert client.post("/api/scan", content=photo).status_code == 200
+
+
+def test_concurrent_scan_does_not_block_diary(tmp_path, photo, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def slow_decode(data):
+        started.set()
+        assert release.wait(5)
+        return decode_barcode(data)
+
+    monkeypatch.setattr("barcal.scan_api.decode_barcode", slow_decode)
+    app = create_app(tmp_path / "test.db", off_transport=httpx.MockTransport(lambda _: product_response()))
+    with signed_in(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.post, "/api/scan", content=photo)
+        try:
+            assert started.wait(5)
+            busy = client.post("/api/scan", content=photo)
+            assert busy.status_code == 429
+            assert busy.headers["retry-after"] == "2"
+            assert client.get("/api/today").status_code == 200
+        finally:
+            release.set()
+        assert first.result().status_code == 200
+        assert client.post("/api/scan", content=photo).status_code == 200
+
+
+def test_chunked_photo_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr("barcal.scan_api.MAX_UPLOAD_BYTES", 4)
+    with signed_in(create_app(tmp_path / "test.db")) as client:
+        result = client.post("/api/scan", content=iter([b"abc", b"de"]))
+        assert result.status_code == 413
+        assert client.post("/api/scan", content=b"bad").status_code == 422
+
+
+def test_invalid_portion_does_not_leak_payload(tmp_path):
+    with signed_in(create_app(tmp_path / "test.db")) as client:
+        for grams in ("NaN", "1e999", "true"):
+            response = client.patch("/api/entries/test", headers={"Content-Type": "application/json"},
+                                    content='{"grams":' + grams + '}')
+            assert response.status_code == 422
+            assert set(response.json()) == {"detail"}
+            assert "вес порции" in response.json()["detail"]
+
+
+def test_retry_delay_accepts_http_date():
+    until = datetime.now(UTC) + timedelta(seconds=120)
+    assert 115 <= retry_delay(format_datetime(until, usegmt=True)) <= 120
+    assert retry_delay("invalid") == 60
+    assert retry_delay("") == 60
+
+
+def test_upload_disconnect_releases_lock(tmp_path):
+    import asyncio
+
+    from fastapi import HTTPException, Request
+
+    from barcal.scan_api import read_barcode
+
+    async def disconnected():
+        return {"type": "http.disconnect"}
+
+    app = create_app(tmp_path / "test.db")
+    app.state.photo_lock = asyncio.Lock()
+    request = Request({"type": "http", "app": app, "headers": []}, receive=disconnected)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(read_barcode(request))
+    assert error.value.status_code == 408
+    assert not app.state.photo_lock.locked()

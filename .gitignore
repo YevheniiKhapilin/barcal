@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 data/
 .env
+
+backups/
+*.sqlite3*
+.env.*
+!.env.example

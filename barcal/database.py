@@ -44,8 +44,10 @@ CREATE INDEX IF NOT EXISTS entries_day ON entries (day);
 
 
 @asynccontextmanager
-async def connect(path: Path) -> AsyncIterator[aiosqlite.Connection]:
-    async with aiosqlite.connect(path) as db:
+async def connect(path: Path, *, create: bool = False) -> AsyncIterator[aiosqlite.Connection]:
+    mode = "rwc" if create else "rw"
+    uri = path.resolve().as_uri() + "?mode=" + mode
+    async with aiosqlite.connect(uri, uri=True) as db:
         await db.execute("PRAGMA foreign_keys = ON")
         yield db
 
@@ -62,9 +64,19 @@ async def transaction(path: Path, *, write: bool = False) -> AsyncIterator[aiosq
             raise
 
 
+async def check_database(path: Path) -> None:
+    uri = path.resolve().as_uri() + "?mode=ro"
+    async with aiosqlite.connect(uri, uri=True, timeout=1) as db:
+        await db.execute("SELECT revision, user_id FROM entries LIMIT 1")
+        await db.execute("SELECT id FROM users LIMIT 1")
+        await db.execute("SELECT digest FROM sessions LIMIT 1")
+        await db.execute("SELECT start_day FROM goals LIMIT 1")
+        await db.execute("SELECT host FROM login_attempts LIMIT 1")
+
+
 async def initialize(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    async with connect(path) as db:
+    async with connect(path, create=True) as db:
         # Keep schema creation and legacy migrations atomic.
         await db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
         async with db.execute("PRAGMA table_info(entries)") as cursor:

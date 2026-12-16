@@ -1,0 +1,21 @@
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+		}
+	}
+}
+
+{$BARCAL_DOMAIN} {
+	respond /healthz 404
+	@scan path /api/scan
+	request_body @scan {
+		max_size 16MiB
+	}
+	@other not path /api/scan
+	request_body @other {
+		max_size 32KiB
+	}
+	reverse_proxy barcal:8000
+}

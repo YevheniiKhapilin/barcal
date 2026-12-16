@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api")
 
 
 class PortionInput(BaseModel):
-    grams: Annotated[FiniteFloat, Field(ge=0.1, le=10000)]
+    grams: Annotated[FiniteFloat, Field(strict=True, ge=0.1, le=10000)]
 
 
 class EntryInput(PortionInput):

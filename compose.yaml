@@ -6,8 +6,25 @@ services:
     environment:
       BARCAL_TIMEZONE: "${BARCAL_TIMEZONE:-Europe/Berlin}"
       BARCAL_PUBLIC_URL: "${BARCAL_PUBLIC_URL:-}"
+      BARCAL_USER_AGENT: "${BARCAL_USER_AGENT:-}"
     volumes:
       - barcal-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 volumes:

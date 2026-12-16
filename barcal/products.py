@@ -1,3 +1,6 @@
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from math import ceil
 from typing import Annotated
 
 import httpx
@@ -43,7 +46,18 @@ class IncompleteNutrition(Exception):
 
 
 class SourceUnavailable(Exception):
-    pass
+    def __init__(self, retry_after: int | None = None):
+        self.retry_after = retry_after
+
+
+def retry_delay(value: str) -> int:
+    if value.isdecimal() and len(value) <= 6:
+        return max(1, int(value))
+    try:
+        until = parsedate_to_datetime(value)
+        return max(1, ceil((until - datetime.now(UTC)).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return 60
 
 
 async def find_product(client: httpx.AsyncClient, barcode: str) -> Product:
@@ -54,6 +68,9 @@ async def find_product(client: httpx.AsyncClient, barcode: str) -> Product:
         )
         if response.status_code == 404:
             raise UnknownProduct
+        retry = response.headers.get("Retry-After", "")
+        if response.status_code == 429 or (response.status_code == 503 and retry):
+            raise SourceUnavailable(retry_after=retry_delay(retry))
         response.raise_for_status()
         payload = response.json()
     except (httpx.HTTPError, ValueError) as exc:

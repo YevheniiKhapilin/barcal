@@ -1,0 +1,39 @@
+services:
+  barcal:
+    ports: !reset []
+    environment:
+      BARCAL_PUBLIC_URL: "https://${BARCAL_DOMAIN:?Set BARCAL_DOMAIN}"
+      BARCAL_USER_AGENT: "${BARCAL_USER_AGENT:?Set BARCAL_USER_AGENT with a contact email}"
+      FORWARDED_ALLOW_IPS: "172.29.81.2"
+    networks: [web]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      BARCAL_DOMAIN: "${BARCAL_DOMAIN:?Set BARCAL_DOMAIN}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      web:
+        ipv4_address: 172.29.81.2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  web:
+    ipam:
+      config:
+        - subnet: 172.29.81.0/28
+
+volumes:
+  caddy-data:
+  caddy-config:
